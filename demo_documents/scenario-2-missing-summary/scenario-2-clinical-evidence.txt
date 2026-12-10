@@ -1,0 +1,12 @@
+SYNTHETIC TRAINING DATA - NOT A REAL LAB OR MEDICAL RECORD
+
+CLINICAL EVIDENCE REPORT - Apollo Specialty Hospital, Bengaluru
+Patient Name: K Santhosh | Age/Sex: 25Y/M | Policy Number: POL-STAR-2025-8891
+Hospital: Apollo Specialty Hospital, Bengaluru
+Admission Date: 2026-11-22
+Diagnosis: Acute Appendicitis | ICD-10 Code: K35.8
+USG Abdomen / CT Report: Inflamed appendix measuring 10 mm with localized tenderness.
+CBC Report: White blood cells 15,100/mm3; neutrophils 84%.
+Surgical Notes: Laparoscopic appendectomy performed under general anesthesia. No complication recorded.
+
+No signed discharge summary is included in this demo packet; its absence is intentional.

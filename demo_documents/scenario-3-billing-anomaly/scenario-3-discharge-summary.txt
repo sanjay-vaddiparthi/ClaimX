@@ -1,0 +1,12 @@
+SYNTHETIC TRAINING DATA - NOT A REAL MEDICAL RECORD OR CLAIM DOCUMENT
+
+DISCHARGE SUMMARY - Apollo Specialty Hospital, Bengaluru
+Patient Name: K Santhosh | Age/Sex: 25Y/M | Policy Number: POL-STAR-2025-8891
+Hospital: Apollo Specialty Hospital, Bengaluru
+DOA: 2026-11-24 | DOD: 2026-11-27 | LOS: 3 Days | Ward: Single Private Room
+Diagnosis: Acute Uncomplicated Appendicitis (ICD-10: K35.8)
+Procedure: Laparoscopic Appendectomy performed on 2026-11-24 under general anesthesia.
+Operative Notes: Laparoscopic appendix removal completed. No complication was noted.
+Clinical Course: Stable recovery after surgery. Afebrile and tolerating oral diet at discharge.
+Discharge Medications: Cefixime 200 mg twice daily for 5 days; Pantoprazole 40 mg once daily; Paracetamol 650 mg as needed.
+Follow-up: Surgical review in 7 days.

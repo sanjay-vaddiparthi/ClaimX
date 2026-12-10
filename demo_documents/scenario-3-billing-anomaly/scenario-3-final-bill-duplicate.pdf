@@ -1,0 +1,67 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 6 0 R >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+6 0 obj
+<< /Length 2575 >>
+stream
+q 0.055 0.11 0.22 rg 0 795 595 47 re f Q
+1 1 1 rg BT /F2 16 Tf 1 0 0 1 34.0 813.0 Tm (CLAIMX | SYNTHETIC TRAINING PACKET) Tj ET
+q 0.70 0.12 0.14 rg 0 769 595 22 re f Q
+1 1 1 rg BT /F2 9.2 Tf 1 0 0 1 34.0 777.0 Tm (DEMO ONLY - NOT A REAL DOCUMENT - NOT FOR CLAIM SUBMISSION) Tj ET
+0.92 g BT /F2 34 Tf 0.85 0.53 -0.53 0.85 90 385 Tm (SYNTHETIC DEMO ONLY) Tj ET 0 g
+0.84 0.88 0.93 rg 34 754 527 1 re f
+0.64 0.12 0.14 rg BT /F2 8.5 Tf 1 0 0 1 36.0 735.0 Tm (SYNTHETIC TRAINING DATA - NOT A REAL HOSPITAL BILL OR CLAIM DOCUMENT) Tj ET
+0.12 0.16 0.22 rg BT /F1 9.2 Tf 1 0 0 1 39.0 706.0 Tm (FINAL ITEMIZED BILL - Apollo Specialty Hospital, Bengaluru) Tj ET
+0.12 0.16 0.22 rg BT /F1 9.2 Tf 1 0 0 1 39.0 689.0 Tm (Patient Name: K Santhosh | Age/Sex: 25Y/M | Bill No: DEMO-ANOMALY-003 | Policy Number:) Tj ET
+0.12 0.16 0.22 rg BT /F1 9.2 Tf 1 0 0 1 39.0 672.0 Tm (POL-STAR-2025-8891) Tj ET
+0.12 0.16 0.22 rg BT /F1 9.2 Tf 1 0 0 1 39.0 655.0 Tm (Admission Date: 2026-11-24 | Discharge Date: 2026-11-27) Tj ET
+q 0.94 0.96 0.99 rg 34 634.0 527 17 re f Q
+0.12 0.16 0.22 rg BT /F1 9.2 Tf 1 0 0 1 39.0 638.0 Tm (1. Single Private Room Rent \(3 days x 4000\) = 12000) Tj ET
+q 0.94 0.96 0.99 rg 34 617.0 527 17 re f Q
+0.12 0.16 0.22 rg BT /F1 9.2 Tf 1 0 0 1 39.0 621.0 Tm (2. Laparoscopic Appendectomy Surgeon Fee = 35000) Tj ET
+q 0.94 0.96 0.99 rg 34 600.0 527 17 re f Q
+0.12 0.16 0.22 rg BT /F1 9.2 Tf 1 0 0 1 39.0 604.0 Tm (3. Operation Theatre & Anesthesia Charges = 16000) Tj ET
+q 0.94 0.96 0.99 rg 34 583.0 527 17 re f Q
+0.12 0.16 0.22 rg BT /F1 9.2 Tf 1 0 0 1 39.0 587.0 Tm (4. Diagnostic Panel \(CBC, USG Abdomen, Pre-op Labs\) = 4800) Tj ET
+q 0.94 0.96 0.99 rg 34 566.0 527 17 re f Q
+0.12 0.16 0.22 rg BT /F1 9.2 Tf 1 0 0 1 39.0 570.0 Tm (5. Inpatient Pharmacy & IV Fluids = 8200) Tj ET
+q 0.94 0.96 0.99 rg 34 549.0 527 17 re f Q
+0.12 0.16 0.22 rg BT /F1 9.2 Tf 1 0 0 1 39.0 553.0 Tm (6. Specialist Consultation Visits \(3 visits x 1000\) = 3000) Tj ET
+q 0.94 0.96 0.99 rg 34 532.0 527 17 re f Q
+0.12 0.16 0.22 rg BT /F1 9.2 Tf 1 0 0 1 39.0 536.0 Tm (7. Diagnostic Panel \(CBC, USG Abdomen, Pre-op Labs\) = 4800) Tj ET
+0.12 0.16 0.22 rg BT /F1 9.2 Tf 1 0 0 1 39.0 519.0 Tm (Total Bill Amount: INR 83,800) Tj ET
+0.12 0.16 0.22 rg BT /F1 9.2 Tf 1 0 0 1 39.0 493.0 Tm (The two Diagnostic Panel lines are intentionally identical to demonstrate duplicate-charge) Tj ET
+0.12 0.16 0.22 rg BT /F1 9.2 Tf 1 0 0 1 39.0 476.0 Tm (detection.) Tj ET
+0.75 0.79 0.85 RG 34 45 m 561 45 l S
+0.38 0.43 0.50 rg BT /F2 8 Tf 1 0 0 1 36.0 30.0 Tm (LOCAL DEMO DATA | Fictional training example only) Tj ET
+
+endstream
+endobj
+xref
+0 7
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000121 00000 n 
+0000000257 00000 n 
+0000000327 00000 n 
+0000000402 00000 n 
+trailer
+<< /Size 7 /Root 1 0 R >>
+startxref
+3029
+%%EOF

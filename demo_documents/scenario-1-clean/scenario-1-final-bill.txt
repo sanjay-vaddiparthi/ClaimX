@@ -1,0 +1,12 @@
+SYNTHETIC TRAINING DATA - NOT A REAL HOSPITAL BILL OR CLAIM DOCUMENT
+
+FINAL ITEMIZED BILL - Apollo Specialty Hospital, Bengaluru
+Patient Name: K Santhosh | Age/Sex: 25Y/M | Bill No: DEMO-CLEAN-001 | Policy Number: POL-STAR-2025-8891
+Admission Date: 2026-11-20 | Discharge Date: 2026-11-23
+1. Single Private Room Rent (3 days x 4000) = 12000
+2. Laparoscopic Appendectomy Surgeon Fee = 35000
+3. Operation Theatre & Anesthesia Charges = 16000
+4. Diagnostic Panel (CBC, USG Abdomen, Pre-op Labs) = 4800
+5. Inpatient Pharmacy & IV Fluids = 8200
+6. Specialist Consultation Visits (3 visits x 1000) = 3000
+Total Bill Amount: INR 79,000
