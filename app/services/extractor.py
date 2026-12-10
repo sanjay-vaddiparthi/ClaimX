@@ -7,15 +7,17 @@ Supports:
 - Hybrid deterministic regex + LLM structured extraction with confidence scores
 """
 
-import base64
 import io
 import json
 import re
 from typing import Any
 
+import pymupdf as fitz
 from pypdf import PdfReader
 
+from app.core.config import get_settings
 from app.core.llm import llm_client
+from app.providers.ocr import OCRResult, extract_image_with_evidence
 
 
 EXTRACTION_SYSTEM_PROMPT = """You are a medical insurance claims document extraction specialist.
@@ -111,10 +113,96 @@ def extract_text_from_pdf_bytes(file_bytes: bytes) -> tuple[str, list[str]]:
                 warnings.append(f"PDF page {idx + 1} yielded no embedded text (may be scanned).")
         combined = "\n\n".join(pages_text).strip()
         if not combined:
-            warnings.append("PDF appears to be image-only or empty; consider uploading page images for vision OCR.")
+            warnings.append("PDF appears to be image-only or empty; use page-aware OCR for scanned pages.")
         return combined, warnings
     except Exception as exc:
         return "", [f"PDF parsing error: {exc}"]
+
+
+def extract_text_from_image_bytes(
+    image_bytes: bytes,
+    mime_type: str = "image/png",
+    use_llm: bool = True,
+) -> OCRResult:
+    """Extract image text with the configured OCR provider and page layout evidence."""
+    return extract_image_with_evidence(image_bytes, mime_type=mime_type, use_llm=use_llm)
+
+
+def extract_pdf_pages_with_evidence(
+    file_bytes: bytes,
+    use_llm: bool = True,
+) -> tuple[str, list[str], list[dict[str, Any]]]:
+    """Extract embedded PDF text and locally OCR scanned pages with per-page evidence."""
+    warnings: list[str] = []
+    pages: list[dict[str, Any]] = []
+    pdf_document = None
+    try:
+        reader = PdfReader(io.BytesIO(file_bytes))
+        pdf_document = fitz.open(stream=file_bytes, filetype="pdf")
+        for index, pdf_page in enumerate(reader.pages):
+            page_number = index + 1
+            embedded_text = (pdf_page.extract_text() or "").strip()
+            if len(embedded_text) >= 30:
+                pages.append({
+                    "page_number": page_number,
+                    "text": embedded_text,
+                    "ocr_method": "PDF_TEXT",
+                    "ocr_confidence": None,
+                    "bounding_boxes": [],
+                    "layout_metadata": {
+                        "ocr_method": "PDF_TEXT",
+                        "ocr_confidence": None,
+                        "bounding_boxes": [],
+                    },
+                })
+                continue
+
+            if index >= len(pdf_document):
+                warnings.append(f"PDF page {page_number} could not be rendered for OCR.")
+                page_text = embedded_text
+                ocr_result = OCRResult("", 0.0, method="RAPIDOCR")
+            else:
+                try:
+                    pixmap = pdf_document[index].get_pixmap(matrix=fitz.Matrix(2, 2), alpha=False)
+                    image_bytes = pixmap.tobytes("png")
+                    ocr_result = extract_text_from_image_bytes(
+                        image_bytes,
+                        mime_type="image/png",
+                        use_llm=use_llm,
+                    )
+                    page_text = ocr_result.text.strip() or embedded_text
+                    if ocr_result.warning:
+                        warnings.append(f"PDF page {page_number}: {ocr_result.warning}")
+                except Exception as exc:
+                    warnings.append(f"PDF page {page_number} OCR failed: {exc}")
+                    page_text = embedded_text
+                    ocr_result = OCRResult("", 0.0, method="RAPIDOCR")
+
+            if not page_text:
+                warnings.append(f"PDF page {page_number} yielded no readable text.")
+            layout_metadata = {
+                "ocr_method": ocr_result.method,
+                "ocr_confidence": ocr_result.avg_confidence,
+                "bounding_boxes": ocr_result.bounding_boxes,
+            }
+            pages.append({
+                "page_number": page_number,
+                "text": page_text,
+                "ocr_method": ocr_result.method,
+                "ocr_confidence": ocr_result.avg_confidence,
+                "bounding_boxes": ocr_result.bounding_boxes,
+                "layout_metadata": layout_metadata,
+            })
+
+        combined = "\n\n".join(page["text"] for page in pages if page["text"]).strip()
+        if not combined:
+            warnings.append("PDF appears to be image-only or empty; no readable text was extracted.")
+        return combined, warnings, pages
+    except Exception as exc:
+        return "", [f"PDF page extraction error: {exc}"], []
+    finally:
+        if pdf_document is not None:
+            pdf_document.close()
 
 
 def _deterministic_parse(raw_text: str, doc_type: str) -> dict[str, Any]:
@@ -314,30 +402,37 @@ def extract_document_fields(
 ) -> dict[str, Any]:
     """Extract structured claim data from text, PDF text, or image bytes."""
     warnings: list[str] = []
+    ocr_result: OCRResult | None = None
 
-    # 1. Vision path for scanned bills / handwritten prescriptions
+    # 1. OCR images locally first, escalating through the configured provider if needed.
     if image_bytes:
-        b64 = base64.b64encode(image_bytes).decode("utf-8")
-        if use_llm and llm_client.is_vision_configured:
-            vision_res, used_vision, err = llm_client.invoke_vision_json(
-                system_prompt=EXTRACTION_SYSTEM_PROMPT,
-                user_prompt=f"Document type hint: {doc_type}. Transcribe any handwritten or scanned text and extract all structured fields.",
-                image_base64=b64,
+        try:
+            ocr_provider_name = get_settings().OCR_PROVIDER.strip().lower()
+            local_only = ocr_provider_name == "rapidocr"
+            ocr_result = extract_text_from_image_bytes(
+                image_bytes,
                 mime_type=mime_type,
-                fallback={},
+                use_llm=use_llm and not local_only,
             )
-            if used_vision and vision_res:
-                vision_res.setdefault("warnings", [])
-                vision_res["used_vision_llm"] = True
-                return apply_extraction_coverage(vision_res, doc_type)
-            if err:
-                warnings.append(f"Vision extraction fallback triggered ({err}). Falling back to text extraction if provided.")
-        else:
-            warnings.append("Image uploaded without active vision LLM; marked for human transcription review.")
+            raw_text = ocr_result.text or raw_text
+            if ocr_result.warning:
+                warnings.append(f"OCR note: {ocr_result.warning}")
+        except (RuntimeError, ValueError) as exc:
+            warnings.append(f"OCR failed ({exc}); falling back to supplied text.")
 
     # 2. Deterministic baseline extraction
     det_data = _deterministic_parse(raw_text, doc_type)
     det_data["warnings"] = list(det_data.get("warnings", [])) + warnings
+    if ocr_result:
+        det_data["raw_transcription"] = raw_text
+        det_data["ocr_method"] = ocr_result.method
+        det_data["ocr_confidence"] = ocr_result.avg_confidence
+        det_data["layout_metadata"] = {
+            "ocr_method": ocr_result.method,
+            "ocr_confidence": ocr_result.avg_confidence,
+            "bounding_boxes": ocr_result.bounding_boxes,
+        }
+        det_data["used_vision_llm"] = ocr_result.method == "VISION_LLM"
 
     if not raw_text.strip():
         det_data["warnings"].append("No readable text extracted; manual review required.")
@@ -345,7 +440,10 @@ def extract_document_fields(
         return apply_extraction_coverage(det_data, doc_type)
 
     # 3. Enhance extracted fields with Gemini if enabled
-    if use_llm and llm_client.is_configured:
+    allow_llm_for_fields = use_llm and not (
+        image_bytes and get_settings().OCR_PROVIDER.strip().lower() == "rapidocr"
+    )
+    if allow_llm_for_fields and llm_client.is_configured:
         llm_res, used_llm, err = llm_client.invoke_json(
             system_prompt=EXTRACTION_SYSTEM_PROMPT,
             user_prompt=f"Document type hint: {doc_type}\n\nDocument text:\n{raw_text[:6000]}",
