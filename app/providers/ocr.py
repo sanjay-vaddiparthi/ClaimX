@@ -44,7 +44,7 @@ def _get_rapidocr_engine() -> tuple[Any, str | None]:
         return _rapidocr_engine, None if _rapidocr_engine is not None else "RapidOCR is not installed."
 
     _rapidocr_checked = True
-    for module_name in ("rapidocr_onnxruntime", "rapidocr"):
+    for module_name in ("rapidocr", "rapidocr_onnxruntime"):
         try:
             module = __import__(module_name, fromlist=["RapidOCR"])
             _rapidocr_engine = module.RapidOCR()
@@ -57,18 +57,61 @@ def _get_rapidocr_engine() -> tuple[Any, str | None]:
     return None, "RapidOCR is not installed."
 
 
-def _parse_rapidocr_output(raw_result: Any) -> OCRResult:
-    """Normalize RapidOCR line tuples into an OCRResult."""
-    if not raw_result:
+def _serialize_box(box: Any) -> Any:
+    if hasattr(box, "tolist"):
+        return box.tolist()
+    return box
+
+
+def _parse_rapidocr_output(raw_output: Any) -> OCRResult:
+    """Normalize RapidOCR v3 RapidOCROutput or v1 tuple/list into an OCRResult."""
+    if raw_output is None:
         return OCRResult("", 0.0, method="RAPIDOCR")
 
-    lines: list[str] = []
-    confidences: list[float] = []
-    boxes: list[dict[str, Any]] = []
-    for item in raw_result:
+    # rapidocr >= 2.0/3.x returns RapidOCROutput with .txts, .scores, .boxes
+    if hasattr(raw_output, "txts"):
+        txts = getattr(raw_output, "txts", None) or ()
+        scores = getattr(raw_output, "scores", None) or ()
+        boxes_raw = getattr(raw_output, "boxes", None)
+        if boxes_raw is None:
+            boxes_raw = []
+
+        lines: list[str] = []
+        confidences: list[float] = []
+        boxes: list[dict[str, Any]] = []
+        for idx, raw_text in enumerate(txts):
+            text = str(raw_text or "").strip()
+            if not text:
+                continue
+            try:
+                score = float(scores[idx]) if idx < len(scores) and scores[idx] is not None else 0.0
+            except (TypeError, ValueError):
+                score = 0.0
+            bbox = _serialize_box(boxes_raw[idx]) if idx < len(boxes_raw) else []
+            lines.append(text)
+            confidences.append(score)
+            boxes.append({"box": bbox, "text": text, "confidence": round(score, 4)})
+
+        avg_conf = round(sum(confidences) / len(confidences), 4) if confidences else 0.0
+        return OCRResult(
+            text="\n".join(lines).strip(),
+            avg_confidence=avg_conf,
+            method="RAPIDOCR",
+            bounding_boxes=boxes,
+        )
+
+    # rapidocr_onnxruntime 1.x returns ([(bbox, text, score), ...], elapse)
+    items = raw_output[0] if isinstance(raw_output, tuple) and len(raw_output) >= 1 else raw_output
+    if not items:
+        return OCRResult("", 0.0, method="RAPIDOCR")
+
+    lines = []
+    confidences = []
+    boxes = []
+    for item in items:
         if not isinstance(item, (list, tuple)) or len(item) < 2:
             continue
-        bbox = item[0]
+        bbox = _serialize_box(item[0])
         text = str(item[1] or "").strip()
         try:
             score = float(item[2]) if len(item) > 2 and item[2] is not None else 0.0
@@ -99,8 +142,8 @@ def _run_rapidocr(image_bytes: bytes) -> tuple[OCRResult | None, str | None]:
 
         with Image.open(io.BytesIO(image_bytes)) as img:
             rgb_array = np.array(img.convert("RGB"))
-        raw_result, _ = engine(rgb_array)
-        return _parse_rapidocr_output(raw_result), None
+        raw_output = engine(rgb_array)
+        return _parse_rapidocr_output(raw_output), None
     except Exception as exc:
         logger.warning("RapidOCR execution failed: %s", exc)
         return None, f"RapidOCR failed: {exc}"
