@@ -115,4 +115,25 @@ def apply_reviewer_decision(
     ))
     db.commit()
     db.refresh(claim)
+
+    from app.services.notification_service import notify_claim_stakeholders
+    from app.services.precedent_service import index_claim_precedent
+
+    try:
+        index_claim_precedent(claim)
+    except Exception:
+        pass
+
+    category = "QUERY" if decision == "QUERY" else "DECISION"
+    notify_claim_stakeholders(
+        db,
+        claim,
+        title=f"Reviewer {decision.replace('_', ' ').title()}: {claim.claim_number}",
+        message=claim.pending_action,
+        category=category,
+        include_patient=True,
+        include_hospital=True,
+        include_reviewers=False,
+        send_email=True,
+    )
     return claim

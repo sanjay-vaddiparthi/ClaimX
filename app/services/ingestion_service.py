@@ -171,6 +171,226 @@ def index_claim_document_to_chroma(
     return vector_store.upsert_chunks(CLAIM_DOCS_COLLECTION, ids, final_chunks, metadatas)
 
 
+def _normalize_text_tokens(value: str) -> set[str]:
+    return {tok for tok in "".join(ch if ch.isalnum() else " " for ch in value.lower()).split() if len(tok) >= 2}
+
+
+def validate_document_against_claim(claim: Claim, extracted: dict[str, Any]) -> list[dict[str, Any]]:
+    """Compare extracted document fields against the target claim's stored metadata."""
+    checks: list[dict[str, Any]] = []
+
+    def _compare_text(field_key: str, label: str, claim_val: str | None, doc_val: Any) -> None:
+        doc_str = str(doc_val or "").strip()
+        claim_str = str(claim_val or "").strip()
+        if not doc_str:
+            return
+        if not claim_str:
+            checks.append({
+                "field": field_key,
+                "label": label,
+                "status": "INFO",
+                "claim_value": None,
+                "document_value": doc_str,
+                "message": f"Document extracted {label.lower()} '{doc_str}' (not yet set on claim).",
+            })
+            return
+        c_tokens = _normalize_text_tokens(claim_str)
+        d_tokens = _normalize_text_tokens(doc_str)
+        matched = (
+            claim_str.lower() in doc_str.lower()
+            or doc_str.lower() in claim_str.lower()
+            or (bool(c_tokens and d_tokens) and len(c_tokens & d_tokens) / max(min(len(c_tokens), len(d_tokens)), 1) >= 0.5)
+        )
+        checks.append({
+            "field": field_key,
+            "label": label,
+            "status": "MATCH" if matched else "MISMATCH",
+            "claim_value": claim_str,
+            "document_value": doc_str,
+            "message": (
+                f"{label} matches claim record."
+                if matched
+                else f"{label} mismatch: document shows '{doc_str}', claim has '{claim_str}'."
+            ),
+        })
+
+    _compare_text("patient_name", "Patient name", claim.patient_name if claim.patient_name != "Unknown Patient" else None, extracted.get("patient_name"))
+    _compare_text("hospital_name", "Hospital", claim.hospital_name, extracted.get("hospital_name"))
+    _compare_text("diagnosis", "Diagnosis", claim.primary_diagnosis, extracted.get("diagnosis"))
+
+    doc_policy = str(extracted.get("policy_number") or "").strip()
+    if doc_policy:
+        claim_pol = str(claim.policy_number or "").strip()
+        if not claim_pol:
+            checks.append({
+                "field": "policy_number",
+                "label": "Policy number",
+                "status": "INFO",
+                "claim_value": None,
+                "document_value": doc_policy,
+                "message": f"Document lists policy '{doc_policy}'.",
+            })
+        else:
+            matched = doc_policy.upper() == claim_pol.upper()
+            checks.append({
+                "field": "policy_number",
+                "label": "Policy number",
+                "status": "MATCH" if matched else "MISMATCH",
+                "claim_value": claim_pol,
+                "document_value": doc_policy,
+                "message": (
+                    "Policy number matches claim record."
+                    if matched
+                    else f"Policy number mismatch: document has '{doc_policy}', claim has '{claim_pol}'."
+                ),
+            })
+
+    for date_key, label, claim_dt in (
+        ("admission_date", "Admission date", claim.admission_date),
+        ("discharge_date", "Discharge date", claim.discharge_date),
+    ):
+        doc_dt = str(extracted.get(date_key) or "").strip()
+        if doc_dt and claim_dt:
+            claim_iso = str(claim_dt)
+            matched = doc_dt == claim_iso
+            checks.append({
+                "field": date_key,
+                "label": label,
+                "status": "MATCH" if matched else "MISMATCH",
+                "claim_value": claim_iso,
+                "document_value": doc_dt,
+                "message": (
+                    f"{label} matches claim record ({claim_iso})."
+                    if matched
+                    else f"{label} mismatch: document has '{doc_dt}', claim has '{claim_iso}'."
+                ),
+            })
+
+    doc_total = extracted.get("total_amount")
+    if doc_total is not None and float(claim.claimed_amount or 0.0) > 0:
+        try:
+            doc_amt = float(doc_total)
+            claim_amt = float(claim.claimed_amount)
+            matched = abs(doc_amt - claim_amt) <= max(50.0, claim_amt * 0.05)
+            checks.append({
+                "field": "total_amount",
+                "label": "Bill total",
+                "status": "MATCH" if matched else "MISMATCH",
+                "claim_value": f"INR {claim_amt:,.2f}",
+                "document_value": f"INR {doc_amt:,.2f}",
+                "message": (
+                    "Document total aligns with claimed amount."
+                    if matched
+                    else f"Amount difference: document shows INR {doc_amt:,.2f}, claim amount is INR {claim_amt:,.2f}."
+                ),
+            })
+        except (TypeError, ValueError):
+            pass
+
+    return checks
+
+
+def build_consolidated_documents_summary(
+    claim: Claim,
+    docs: list[ClaimDocument],
+) -> dict[str, Any]:
+    """Merge extracted fields, warnings, and validations across multiple uploaded documents."""
+    if not docs:
+        return {}
+
+    doc_types = sorted({d.doc_type for d in docs})
+    patient_names: list[str] = []
+    hospitals: list[str] = []
+    policies: list[str] = []
+    diagnoses: list[str] = []
+    procedures: list[str] = []
+    medications: list[str] = []
+    lab_findings: list[str] = []
+    admission_dates: list[str] = []
+    discharge_dates: list[str] = []
+    line_items: list[dict[str, Any]] = []
+    bill_totals: list[float] = []
+    warnings: list[str] = []
+    mismatches: list[dict[str, Any]] = []
+    matches_count = 0
+
+    def _add_unique(target: list[str], val: Any) -> None:
+        if isinstance(val, list):
+            for item in val:
+                _add_unique(target, item)
+            return
+        s = str(val or "").strip()
+        if s and s.lower() not in {t.lower() for t in target}:
+            target.append(s)
+
+    for doc in docs:
+        ed = doc.extracted_data or {}
+        _add_unique(patient_names, ed.get("patient_name"))
+        _add_unique(hospitals, ed.get("hospital_name"))
+        _add_unique(policies, ed.get("policy_number"))
+        _add_unique(diagnoses, ed.get("diagnosis"))
+        _add_unique(procedures, ed.get("procedures"))
+        _add_unique(medications, ed.get("medications"))
+        _add_unique(lab_findings, ed.get("lab_findings"))
+        _add_unique(admission_dates, ed.get("admission_date"))
+        _add_unique(discharge_dates, ed.get("discharge_date"))
+        if ed.get("line_items"):
+            line_items.extend(ed["line_items"])
+        if ed.get("total_amount"):
+            try:
+                bill_totals.append(float(ed["total_amount"]))
+            except (TypeError, ValueError):
+                pass
+        for w in (doc.extraction_warnings or []):
+            _add_unique(warnings, w)
+        validations = ed.get("claim_validation") or validate_document_against_claim(claim, ed)
+        for v in validations:
+            if v.get("status") == "MISMATCH":
+                mismatches.append({"filename": doc.filename, **v})
+            elif v.get("status") == "MATCH":
+                matches_count += 1
+
+    avg_cov = round(sum(float(d.extraction_confidence or 0.0) for d in docs) / len(docs), 2)
+    total_billed = round(max(bill_totals) if bill_totals else sum(float(i.get("amount", 0.0)) for i in line_items), 2)
+
+    parts = [
+        f"Consolidated summary across {len(docs)} uploaded document(s) ({', '.join(doc_types)}).",
+    ]
+    if patient_names:
+        parts.append(f"Patient: {', '.join(patient_names)}.")
+    if hospitals:
+        parts.append(f"Hospital: {', '.join(hospitals)}.")
+    if diagnoses:
+        parts.append(f"Diagnosis: {', '.join(diagnoses)}.")
+    if procedures:
+        parts.append(f"Procedures: {', '.join(procedures[:5])}.")
+    if total_billed > 0:
+        parts.append(f"Total billed amount detected: INR {total_billed:,.2f} ({len(line_items)} line item(s)).")
+    if mismatches:
+        parts.append(f"{len(mismatches)} validation mismatch(es) flagged against claim {claim.claim_number}.")
+
+    return {
+        "documents_count": len(docs),
+        "doc_types": doc_types,
+        "patient_names": patient_names,
+        "hospital_names": hospitals,
+        "policy_numbers": policies,
+        "admission_dates": admission_dates,
+        "discharge_dates": discharge_dates,
+        "diagnoses": diagnoses,
+        "procedures": procedures,
+        "medications": medications,
+        "lab_findings": lab_findings,
+        "total_billed_amount": total_billed,
+        "line_items_count": len(line_items),
+        "average_extraction_coverage": avg_cov,
+        "matched_fields_count": matches_count,
+        "validation_mismatches": mismatches,
+        "warnings": warnings,
+        "narrative_summary": " ".join(parts),
+    }
+
+
 def ingest_file_for_claim(
     db: Session,
     claim: Claim,
@@ -240,7 +460,11 @@ def ingest_file_for_claim(
         raw_text = file_bytes.decode("utf-8", errors="replace")
         extracted = extract_document_fields(raw_text, doc_type=doc_type_norm, use_llm=use_llm)
 
+    extracted["claim_validation"] = validate_document_against_claim(claim, extracted)
     all_warnings = list(set(warnings + list(extracted.get("warnings", []))))
+    for chk in extracted["claim_validation"]:
+        if chk.get("status") == "MISMATCH":
+            all_warnings.append(chk["message"])
 
     doc = ClaimDocument(
         claim_id=claim.id,
@@ -298,6 +522,7 @@ def ingest_file_for_claim(
         "used_jina_embeddings": used_jina,
         "embedding_model": vector_store.embedder.model,
         "warnings": all_warnings,
+        "claim_validation": extracted.get("claim_validation", []),
     }
     return doc, meta
 

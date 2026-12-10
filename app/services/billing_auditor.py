@@ -101,21 +101,157 @@ def audit_billing_and_documents(
                 "reason": f"'{desc}' billed at INR {compare_val:,.0f} ({inflation_pct}% above standard INR {tariff.standard_rate:,.0f}, max allowed INR {max_allowed:,.0f}).",
             })
 
-    # 3. Duplicate Claim Detection across existing claims
+    # 3. Duplicate & Fraudulent Claim Detection across existing claims
+    fraud_signals: list[dict[str, Any]] = []
+    fraud_risk_score = 0
+
+    current_item_sigs = {
+        (item.get("description", "").strip().lower(), round(float(item.get("amount", 0.0)), 2))
+        for item in line_items
+        if item.get("description") and float(item.get("amount", 0.0)) > 0
+    }
+    policy_claims_30d = 0
+    policy_claims_30d_amount = 0.0
+
     for other in existing_claims:
         if other.id == claim.id:
             continue
-        same_patient = (other.patient_name or "").strip().lower() == (claim.patient_name or "").strip().lower()
-        same_policy = (other.policy_number or "").strip().lower() == (claim.policy_number or "").strip().lower()
-        same_doa = other.admission_date and claim.admission_date and other.admission_date == claim.admission_date
+        same_patient = (
+            bool((other.patient_name or "").strip())
+            and (other.patient_name or "").strip().lower() == (claim.patient_name or "").strip().lower()
+        )
+        same_policy = (
+            bool((other.policy_number or "").strip())
+            and (other.policy_number or "").strip().lower() == (claim.policy_number or "").strip().lower()
+        )
+        same_doa = bool(other.admission_date and claim.admission_date and other.admission_date == claim.admission_date)
+
+        # 3a. Exact duplicate submission (same patient, policy, admission date)
         if same_patient and same_policy and same_doa:
+            reason = (
+                f"Potential duplicate claim: matches existing claim {other.claim_number} for same patient, "
+                f"policy, and admission date ({claim.admission_date})."
+            )
             anomalies.append({
                 "type": "DUPLICATE_CLAIM_SUBMISSION",
                 "severity": "CRITICAL",
                 "related_claim_number": other.claim_number,
                 "deduction": 0.0,
-                "reason": f"Potential duplicate claim: matches existing claim {other.claim_number} for same patient, policy, and admission date ({claim.admission_date}).",
+                "reason": reason,
             })
+            fraud_signals.append({
+                "type": "DUPLICATE_CLAIM_SUBMISSION",
+                "severity": "CRITICAL",
+                "related_claim_number": other.claim_number,
+                "score_impact": 45,
+                "reason": reason,
+            })
+            fraud_risk_score += 45
+
+        # 3b. Overlapping hospitalization dates on same policy (concurrent stay / double billing)
+        elif same_policy and other.admission_date and claim.admission_date:
+            other_start = other.admission_date
+            other_end = other.discharge_date or other.admission_date
+            curr_start = claim.admission_date
+            curr_end = claim.discharge_date or claim.admission_date
+            if curr_start <= other_end and other_start <= curr_end:
+                reason = (
+                    f"Overlapping hospitalization dates ({curr_start} to {curr_end}) with existing claim "
+                    f"{other.claim_number} ({other_start} to {other_end}) on policy {claim.policy_number}."
+                )
+                anomalies.append({
+                    "type": "OVERLAPPING_CLAIM_DATES",
+                    "severity": "CRITICAL",
+                    "related_claim_number": other.claim_number,
+                    "deduction": 0.0,
+                    "reason": reason,
+                })
+                fraud_signals.append({
+                    "type": "OVERLAPPING_CLAIM_DATES",
+                    "severity": "CRITICAL",
+                    "related_claim_number": other.claim_number,
+                    "score_impact": 40,
+                    "reason": reason,
+                })
+                fraud_risk_score += 40
+
+        # 3c. Rapid repeat same-patient / same-diagnosis / identical amount within 7 days
+        if (
+            same_patient
+            and other.admission_date
+            and claim.admission_date
+            and abs((claim.admission_date - other.admission_date).days) <= 7
+            and claimed_amount > 0
+            and abs(float(other.claimed_amount or 0.0) - claimed_amount) < 1.0
+            and not same_doa
+        ):
+            reason = (
+                f"Suspected split/repeat claim: identical amount (INR {claimed_amount:,.0f}) for same patient "
+                f"within 7 days of claim {other.claim_number}."
+            )
+            anomalies.append({
+                "type": "SUSPECTED_REPEAT_CLAIM",
+                "severity": "HIGH",
+                "related_claim_number": other.claim_number,
+                "deduction": 0.0,
+                "reason": reason,
+            })
+            fraud_signals.append({
+                "type": "SUSPECTED_REPEAT_CLAIM",
+                "severity": "HIGH",
+                "related_claim_number": other.claim_number,
+                "score_impact": 30,
+                "reason": reason,
+            })
+            fraud_risk_score += 30
+
+        # 3d. Recycled bill / identical line-item fingerprint across claims
+        if current_item_sigs:
+            other_items = (other.extracted_summary or {}).get("line_items") or (other.billing_audit or {}).get("line_items") or []
+            other_sigs = {
+                (item.get("description", "").strip().lower(), round(float(item.get("amount", 0.0)), 2))
+                for item in other_items
+                if item.get("description") and float(item.get("amount", 0.0)) > 0
+            }
+            shared_sigs = current_item_sigs & other_sigs
+            if len(shared_sigs) >= 2 and (len(shared_sigs) / max(len(current_item_sigs), 1)) >= 0.6:
+                reason = (
+                    f"Recycled bill fingerprint: {len(shared_sigs)} itemized charge(s) match existing claim "
+                    f"{other.claim_number} identically."
+                )
+                anomalies.append({
+                    "type": "RECYCLED_BILL_FINGERPRINT",
+                    "severity": "CRITICAL",
+                    "related_claim_number": other.claim_number,
+                    "deduction": 0.0,
+                    "reason": reason,
+                })
+                fraud_signals.append({
+                    "type": "RECYCLED_BILL_FINGERPRINT",
+                    "severity": "CRITICAL",
+                    "related_claim_number": other.claim_number,
+                    "score_impact": 40,
+                    "reason": reason,
+                })
+                fraud_risk_score += 40
+
+        if same_policy and other.admission_date and claim.admission_date:
+            if abs((claim.admission_date - other.admission_date).days) <= 30:
+                policy_claims_30d += 1
+                policy_claims_30d_amount += float(other.claimed_amount or 0.0)
+
+    if policy_claims_30d >= 2 and (policy_claims_30d_amount + claimed_amount) >= 200000:
+        reason = (
+            f"High claim velocity: {policy_claims_30d + 1} claims within 30 days on policy {claim.policy_number} "
+            f"totaling INR {policy_claims_30d_amount + claimed_amount:,.0f}."
+        )
+        fraud_signals.append({
+            "type": "HIGH_CLAIM_VELOCITY",
+            "severity": "HIGH",
+            "score_impact": 25,
+            "reason": reason,
+        })
+        fraud_risk_score += 25
 
     # 4. Cross-document mismatch checks
     # 4a. Bill sum vs stated total
@@ -194,8 +330,43 @@ def audit_billing_and_documents(
                 "reason": f"Document '{d.filename}' is scanned/handwritten with low extraction coverage ({d.extraction_confidence:.0%}).",
             })
 
+    # Roll up severe inflation/duplicate/mismatch signals into fraud risk score
+    severe_inflation = [a for a in anomalies if a.get("type") == "INFLATED_CHARGE" and float(a.get("inflation_pct") or 0) >= 50.0]
+    if severe_inflation:
+        fraud_risk_score += min(25, len(severe_inflation) * 12)
+        fraud_signals.append({
+            "type": "SEVERE_TARIFF_INFLATION",
+            "severity": "HIGH",
+            "score_impact": min(25, len(severe_inflation) * 12),
+            "reason": f"{len(severe_inflation)} item(s) billed >=50% above standard tariff benchmark.",
+        })
+    if any(a.get("type") == "DUPLICATE_LINE_ITEM" for a in anomalies):
+        fraud_risk_score += 15
+        fraud_signals.append({
+            "type": "DUPLICATE_LINE_ITEMS",
+            "severity": "MEDIUM",
+            "score_impact": 15,
+            "reason": "Duplicate line items detected within the submitted bill.",
+        })
+    if any(m.get("type") in ("PATIENT_NAME_MISMATCH", "PROCEDURE_BILL_MISMATCH", "ADMISSION_DATE_MISMATCH") for m in mismatches):
+        fraud_risk_score += 20
+        fraud_signals.append({
+            "type": "DOCUMENT_INTEGRITY_MISMATCH",
+            "severity": "HIGH",
+            "score_impact": 20,
+            "reason": "Cross-document patient, admission date, or procedure mismatch flagged.",
+        })
+
+    fraud_risk_score = min(100, fraud_risk_score)
+    fraud_risk_level = (
+        "CRITICAL" if fraud_risk_score >= 60
+        else "HIGH" if fraud_risk_score >= 35
+        else "MEDIUM" if fraud_risk_score >= 15
+        else "LOW"
+    )
+
     audit_status = "CLEAN"
-    if any(a["severity"] in ("HIGH", "CRITICAL") for a in anomalies) or any(m["severity"] == "HIGH" for m in mismatches):
+    if any(a["severity"] in ("HIGH", "CRITICAL") for a in anomalies) or any(m["severity"] == "HIGH" for m in mismatches) or fraud_risk_level in ("HIGH", "CRITICAL"):
         audit_status = "ANOMALIES_FLAGGED"
     elif anomalies or mismatches:
         audit_status = "MINOR_OBSERVATIONS"
@@ -208,4 +379,7 @@ def audit_billing_and_documents(
         "anomalies": anomalies,
         "cross_document_mismatches": mismatches,
         "billing_deductions": round(billing_deductions, 2),
+        "fraud_risk_score": fraud_risk_score,
+        "fraud_risk_level": fraud_risk_level,
+        "fraud_signals": fraud_signals,
     }

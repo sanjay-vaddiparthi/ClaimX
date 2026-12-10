@@ -23,6 +23,7 @@ class Settings(BaseSettings):
     GEMINI_API_KEY: str = ""
     GEMINI_LLM_MODEL: str = "gemini-2.5-flash"
     GEMINI_OCR_MODEL: str = "gemini-2.5-flash"
+    OCR_PROVIDER: str = "auto"
     LLM_TEMPERATURE: float = 0.1
     LLM_TIMEOUT_SECONDS: int = 45
 

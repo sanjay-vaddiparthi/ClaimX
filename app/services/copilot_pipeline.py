@@ -343,6 +343,10 @@ def run_copilot_evaluation(
     if high_mismatches:
         for m in high_mismatches:
             ambiguity_reasons.append(f"Document mismatch: {m['reason']}")
+    if billing_res.get("fraud_risk_level") in ("HIGH", "CRITICAL"):
+        for sig in billing_res.get("fraud_signals", []):
+            if sig.get("severity") in ("HIGH", "CRITICAL"):
+                ambiguity_reasons.append(f"Fraud/duplicate alert ({sig['type']}): {sig['reason']}")
     if claimed_amt >= settings.HIGH_VALUE_CLAIM_THRESHOLD:
         ambiguity_reasons.append(f"High-value claim (INR {claimed_amt:,.0f} >= INR {settings.HIGH_VALUE_CLAIM_THRESHOLD:,.0f}) requires mandatory human sign-off.")
 
@@ -441,4 +445,23 @@ def run_copilot_evaluation(
     ))
     db.commit()
     db.refresh(claim)
+
+    from app.services.notification_service import notify_claim_stakeholders
+
+    is_query = claim.stage == "QUERY_RAISED"
+    notify_claim_stakeholders(
+        db,
+        claim,
+        title=(
+            f"Action Needed on {claim.claim_number}"
+            if is_query
+            else f"Ready for Review: {claim.claim_number}"
+        ),
+        message=claim.pending_action,
+        category="QUERY" if is_query else "STAGE_CHANGE",
+        include_patient=is_query,
+        include_hospital=is_query,
+        include_reviewers=not is_query,
+        send_email=is_query,
+    )
     return claim

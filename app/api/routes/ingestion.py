@@ -20,6 +20,7 @@ from app.schemas.ingestion import (
 )
 from app.services.copilot_pipeline import run_copilot_evaluation
 from app.services.ingestion_service import (
+    build_consolidated_documents_summary,
     ingest_file_for_claim,
     ingest_knowledge_base_file,
     ingest_structured_payload_for_claim,
@@ -100,6 +101,7 @@ async def realtime_upload_documents(
     results: list[IngestedDocumentResult] = []
     total_chunks = 0
 
+    ingested_docs = []
     for up_file in files:
         file_bytes = await up_file.read()
         filename = up_file.filename or "uploaded_document"
@@ -130,6 +132,7 @@ async def realtime_upload_documents(
             doc_type=inferred_type,
             use_llm=use_llm,
         )
+        ingested_docs.append(doc)
         total_chunks += meta["chunks_indexed"]
         results.append(IngestedDocumentResult(
             document_id=doc.id,
@@ -142,7 +145,10 @@ async def realtime_upload_documents(
             embedding_model=meta["embedding_model"],
             extracted_data=doc.extracted_data or {},
             warnings=meta["warnings"],
+            claim_validation=meta.get("claim_validation", []),
         ))
+
+    consolidated = build_consolidated_documents_summary(claim, ingested_docs)
 
     eval_stage = None
     eval_owner = None
@@ -161,6 +167,7 @@ async def realtime_upload_documents(
         total_chunks_indexed=total_chunks,
         embedding_model=vector_store.embedder.model,
         results=results,
+        consolidated_summary=consolidated,
         evaluated_stage=eval_stage,
         evaluated_owner=eval_owner,
         overall_decision=eval_decision,

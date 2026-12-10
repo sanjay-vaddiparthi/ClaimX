@@ -1,9 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
+  AlertTriangle,
   CheckCircle2,
   FileJson,
+  Layers,
   Library,
+  ShieldCheck,
   UploadCloud,
 } from 'lucide-react';
 import { PageHeader } from '../components/PageHeader';
@@ -12,7 +15,7 @@ import { useAuth } from '../context/AuthContext';
 import { StatusBadge } from '../components/StatusBadge';
 import { claimsApi, extractErrorMessage, ingestionApi } from '../services/api';
 import type { BatchIngestionResponse, ClaimSummary } from '../types/api';
-import { DOC_TYPES, formatLabel, formatPercent, getDocumentExtractionCoverage } from '../utils/format';
+import { DOC_TYPES, formatINR, formatLabel, formatPercent, getDocumentExtractionCoverage } from '../utils/format';
 
 export const IngestionUploadPage: React.FC = () => {
   const { user } = useAuth();
@@ -243,24 +246,101 @@ export const IngestionUploadPage: React.FC = () => {
             </div>
           </div>
 
-          <div className="space-y-3">
-            {result.results.map((doc) => {
-              const coverage = getDocumentExtractionCoverage(doc.doc_type, doc.extracted_data);
-              return (
-                <div key={doc.document_id} className="rounded-xl border border-[#1E405F]/15 bg-[#FFFFFF] p-4 text-xs">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-bold text-slate-900">{doc.filename}</span>
-                    <div className="flex flex-wrap gap-2">
-                      <StatusBadge value={doc.doc_type} variant="owner" />
-                      <span className="rounded-full border border-blue-200 bg-blue-50 px-2 py-0.5 font-semibold text-blue-800">
-                        Extraction coverage: {formatPercent(coverage.score)} ({coverage.detected}/{coverage.expected})
-                      </span>
-                    </div>
-                  </div>
+          {result.consolidated_summary && (
+            <div className="rounded-xl border border-sky-200 bg-sky-50/70 p-4 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-sky-200 pb-2.5">
+                <div className="flex items-center gap-2 font-bold text-slate-900">
+                  <Layers className="h-4 w-4 text-brand-ink" />
+                  Consolidated summary ({result.consolidated_summary.documents_count} document{result.consolidated_summary.documents_count === 1 ? '' : 's'})
                 </div>
-              );
-            })}
-          </div>
+                <span className="rounded-full bg-white px-2.5 py-0.5 font-bold text-slate-800 ring-1 ring-sky-200">
+                  Avg coverage: {formatPercent(result.consolidated_summary.average_extraction_coverage)} · Verified matches: {result.consolidated_summary.matched_fields_count}
+                </span>
+              </div>
+              <p className="mt-2.5 leading-relaxed text-slate-800">
+                {result.consolidated_summary.narrative_summary}
+              </p>
+              <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <div>
+                  <p className="font-bold text-slate-700">Types</p>
+                  <p className="mt-0.5 text-slate-900">{result.consolidated_summary.doc_types.map(formatLabel).join(', ')}</p>
+                </div>
+                <div>
+                  <p className="font-bold text-slate-700">Diagnoses</p>
+                  <p className="mt-0.5 text-slate-900">{result.consolidated_summary.diagnoses.join(', ') || '—'}</p>
+                </div>
+                <div>
+                  <p className="font-bold text-slate-700">Procedures &amp; meds</p>
+                  <p className="mt-0.5 text-slate-900">
+                    {[...result.consolidated_summary.procedures, ...result.consolidated_summary.medications].slice(0, 5).join(', ') || '—'}
+                  </p>
+                </div>
+                <div>
+                  <p className="font-bold text-slate-700">Total billed</p>
+                  <p className="mt-0.5 font-extrabold text-slate-900">
+                    {result.consolidated_summary.total_billed_amount > 0 ? formatINR(result.consolidated_summary.total_billed_amount) : '—'}
+                  </p>
+                </div>
+              </div>
+              {result.consolidated_summary.validation_mismatches.length > 0 && (
+                <div className="mt-3 rounded-lg border border-rose-300 bg-rose-50 p-2.5 text-rose-900">
+                  <p className="flex items-center gap-1.5 font-bold">
+                    <AlertTriangle className="h-3.5 w-3.5" />
+                    Validation mismatches against claim info
+                  </p>
+                  <ul className="mt-1 list-disc space-y-0.5 pl-4">
+                    {result.consolidated_summary.validation_mismatches.map((m, idx) => (
+                      <li key={idx}><strong>{m.filename}:</strong> {m.message}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+          )}
+
+          <details className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+            <summary className="cursor-pointer text-xs font-bold text-slate-900">
+              Individual document details ({result.results.length})
+            </summary>
+            <div className="mt-3 space-y-3">
+              {result.results.map((doc) => {
+                const coverage = getDocumentExtractionCoverage(doc.doc_type, doc.extracted_data);
+                return (
+                  <div key={doc.document_id} className="rounded-xl border border-[#1E405F]/15 bg-[#FFFFFF] p-4 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-bold text-slate-900">{doc.filename}</span>
+                      <div className="flex flex-wrap gap-2">
+                        <StatusBadge value={doc.doc_type} variant="owner" />
+                        <span className="rounded-full border border-blue-200 bg-blue-50 px-2 py-0.5 font-semibold text-blue-800">
+                          Extraction coverage: {formatPercent(coverage.score)} ({coverage.detected}/{coverage.expected})
+                        </span>
+                      </div>
+                    </div>
+                    {(doc.claim_validation || []).length > 0 && (
+                      <div className="mt-2.5 flex flex-wrap gap-1.5">
+                        {doc.claim_validation?.map((chk, idx) => (
+                          <span
+                            key={idx}
+                            title={chk.message}
+                            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-bold ${
+                              chk.status === 'MATCH'
+                                ? 'bg-emerald-100 text-emerald-900'
+                                : chk.status === 'MISMATCH'
+                                  ? 'bg-rose-100 text-rose-900'
+                                  : 'bg-slate-100 text-slate-700'
+                            }`}
+                          >
+                            {chk.status === 'MATCH' ? <ShieldCheck className="h-3 w-3" /> : chk.status === 'MISMATCH' ? <AlertTriangle className="h-3 w-3" /> : null}
+                            {chk.label}: {chk.status === 'MATCH' ? 'Verified' : chk.status === 'MISMATCH' ? chk.message : chk.document_value}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </details>
         </div>
       )}
     </div>

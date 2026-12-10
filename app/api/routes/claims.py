@@ -8,7 +8,7 @@ from app.api.deps import get_claim_for_user, get_claim_query_for_user
 from app.core.database import get_db
 from app.core.llm import llm_client
 from app.core.security import get_current_user, require_roles
-from app.models.db_models import AuditLog, Claim, ClaimDocument, User
+from app.models.db_models import AuditLog, Claim, ClaimComment, ClaimDocument, ClaimShareToken, User
 from app.schemas.claim import (
     ClaimCreateRequest,
     ClaimDetailResponse,
@@ -22,13 +22,19 @@ from app.schemas.claim import (
     QueryResponseRequest,
     SettlementRequest,
 )
+from app.schemas.collaboration import ClaimCommentCreateRequest, ClaimCommentResponse
 from app.schemas.document import ClaimDocumentResponse, DocumentTextUploadRequest
 from app.schemas.digital_twin import DigitalTwinRequest, DigitalTwinResponse
+from app.schemas.estimator import CoverageEstimateRequest, CoverageEstimateResponse
+from app.schemas.share import ShareLinkCreateRequest, ShareLinkResponse
 from app.services.copilot_pipeline import LANGUAGE_NAMES, run_copilot_evaluation
+from app.services.coverage_estimator import estimate_pre_submission_coverage
 from app.services.digital_twin import simulate_claim
 from app.services.extractor import extract_document_fields, extract_text_from_pdf_bytes
 from app.services.hospital_directory import list_active_hospitals
-from app.services.ingestion_service import index_claim_document_to_chroma, ingest_file_for_claim
+from app.services.ingestion_service import index_claim_document_to_chroma, ingest_file_for_claim, validate_document_against_claim
+from app.services.notification_service import notify_claim_stakeholders
+from app.services.share_service import create_share_token
 from app.services.vector_store import vector_store
 
 router = APIRouter(
@@ -167,7 +173,25 @@ def create_claim(
     ))
     db.commit()
     db.refresh(claim)
+    notify_claim_stakeholders(
+        db,
+        claim,
+        title=f"New {claim.claim_type.replace('_', ' ').title()} Claim Created",
+        message=f"Claim {claim.claim_number} for {claim.patient_name} ({claim.hospital_name}) was submitted.",
+        category="STAGE_CHANGE",
+        exclude_user_id=current_user.id,
+    )
     return claim
+
+
+@router.post("/estimate", response_model=CoverageEstimateResponse)
+def estimate_coverage_before_submission(
+    payload: CoverageEstimateRequest,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> CoverageEstimateResponse:
+    """Run read-only policy, guideline, and tariff simulation before creating a claim."""
+    return estimate_pre_submission_coverage(db, payload)
 
 
 @router.get("/analytics/dashboard", response_model=DashboardSummaryResponse)
@@ -345,6 +369,14 @@ def submit_for_discharge(
     ))
     db.commit()
     db.refresh(claim)
+    notify_claim_stakeholders(
+        db,
+        claim,
+        title=f"Discharge Packet Submitted: {claim.claim_number}",
+        message=f"Final discharge bill (INR {claim.claimed_amount:,.0f}) submitted for {claim.patient_name}.",
+        category="STAGE_CHANGE",
+        exclude_user_id=current_user.id,
+    )
     return claim
 
 
@@ -379,6 +411,14 @@ def respond_to_query(
     ))
     db.commit()
     db.refresh(claim)
+    notify_claim_stakeholders(
+        db,
+        claim,
+        title=f"Query Response Submitted: {claim.claim_number}",
+        message=f"{payload.responder_name} responded to the open query on claim {claim.claim_number}.",
+        category="QUERY",
+        exclude_user_id=current_user.id,
+    )
 
     if payload.auto_reevaluate:
         return run_copilot_evaluation(db=db, claim=claim, use_llm=payload.use_llm)
@@ -432,6 +472,15 @@ def settle_claim(
     ))
     db.commit()
     db.refresh(claim)
+    notify_claim_stakeholders(
+        db,
+        claim,
+        title=f"Claim Settled: {claim.claim_number}",
+        message=f"Settled INR {settled_amt:,.0f} (UTR: {payload.utr_reference}). Patient payable: INR {claim.patient_payable_amount:,.0f}.",
+        category="SETTLEMENT",
+        exclude_user_id=current_user.id,
+        send_email=True,
+    )
     return claim
 
 
@@ -449,6 +498,11 @@ def ingest_text_document(
         doc_type=payload.doc_type.upper(),
         use_llm=use_llm,
     )
+    extracted["claim_validation"] = validate_document_against_claim(claim, extracted)
+    doc_warnings = list(extracted.get("warnings", []))
+    for chk in extracted["claim_validation"]:
+        if chk.get("status") == "MISMATCH":
+            doc_warnings.append(chk["message"])
 
     doc = ClaimDocument(
         claim_id=claim.id,
@@ -458,7 +512,7 @@ def ingest_text_document(
         raw_text=payload.raw_text,
         extracted_data=extracted,
         extraction_confidence=float(extracted.get("extraction_confidence", 0.80)),
-        extraction_warnings=extracted.get("warnings", []),
+        extraction_warnings=list(set(doc_warnings)),
         is_handwritten_or_scanned=payload.is_handwritten_or_scanned,
     )
     db.add(doc)
@@ -548,7 +602,7 @@ def get_claim_journey_status(
         confidence_score=claim.confidence_score,
         completeness_score=claim.completeness_score,
         missing_documents=claim.missing_documents or [],
-        timeline=claim.audit_logs,
+        timeline=sorted(claim.audit_logs, key=lambda item: item.created_at, reverse=True),
     )
 
 
@@ -624,3 +678,96 @@ def preview_claim_simulation(
         return simulate_claim(claim, payload)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@router.get("/{claim_id_or_number}/share-links", response_model=list[ShareLinkResponse])
+def list_claim_share_links(
+    claim_id_or_number: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> list[ClaimShareToken]:
+    claim = get_claim_for_user(db, claim_id_or_number, current_user)
+    return (
+        db.query(ClaimShareToken)
+        .filter(ClaimShareToken.claim_id == claim.id, ClaimShareToken.revoked.is_(False))
+        .order_by(ClaimShareToken.created_at.desc())
+        .all()
+    )
+
+
+@router.post("/{claim_id_or_number}/share-links", response_model=ShareLinkResponse, status_code=status.HTTP_201_CREATED)
+def create_claim_share_link(
+    claim_id_or_number: str,
+    payload: ShareLinkCreateRequest | None = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> ClaimShareToken:
+    claim = get_claim_for_user(db, claim_id_or_number, current_user)
+    opts = payload or ShareLinkCreateRequest()
+    return create_share_token(db, claim, current_user, expires_in_hours=opts.expires_in_hours)
+
+
+@router.delete("/{claim_id_or_number}/share-links/{token_id}", status_code=status.HTTP_200_OK)
+def revoke_claim_share_link(
+    claim_id_or_number: str,
+    token_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    claim = get_claim_for_user(db, claim_id_or_number, current_user)
+    share = (
+        db.query(ClaimShareToken)
+        .filter(ClaimShareToken.id == token_id, ClaimShareToken.claim_id == claim.id)
+        .first()
+    )
+    if not share:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Share link not found.")
+    share.revoked = True
+    db.commit()
+    return {"revoked": True, "token_id": token_id}
+
+
+@router.get("/{claim_id_or_number}/comments", response_model=list[ClaimCommentResponse])
+def list_claim_comments(
+    claim_id_or_number: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> list[ClaimComment]:
+    claim = get_claim_for_user(db, claim_id_or_number, current_user)
+    query = db.query(ClaimComment).filter(ClaimComment.claim_id == claim.id)
+    if current_user.role == "PATIENT":
+        query = query.filter(ClaimComment.visibility == "ALL")
+    return query.order_by(ClaimComment.created_at.asc()).all()
+
+
+@router.post("/{claim_id_or_number}/comments", response_model=ClaimCommentResponse, status_code=status.HTTP_201_CREATED)
+def add_claim_comment(
+    claim_id_or_number: str,
+    payload: ClaimCommentCreateRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> ClaimComment:
+    claim = get_claim_for_user(db, claim_id_or_number, current_user)
+    visibility = "ALL" if current_user.role == "PATIENT" else payload.visibility
+    comment = ClaimComment(
+        claim_id=claim.id,
+        author_user_id=current_user.id,
+        author_name=current_user.full_name,
+        author_role=current_user.role,
+        visibility=visibility,
+        body=payload.body,
+    )
+    db.add(comment)
+    db.commit()
+    db.refresh(comment)
+
+    notify_claim_stakeholders(
+        db,
+        claim,
+        title=f"New Comment on {claim.claim_number}",
+        message=f"{current_user.full_name} ({current_user.role.replace('_', ' ').title()}): {payload.body[:140]}",
+        category="COMMENT",
+        include_patient=visibility == "ALL",
+        exclude_user_id=current_user.id,
+    )
+    return comment

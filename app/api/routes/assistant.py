@@ -1,20 +1,23 @@
-"""Multilingual voice-transcript / text claim-status assistant endpoint."""
+"""Multilingual voice-transcript / audio / text claim-status assistant endpoints."""
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_claim_for_user
 from app.core.database import get_db
 from app.core.llm import llm_client
 from app.core.security import get_current_user
-from app.models.db_models import User
+from app.models.db_models import AssistantMessage, User
 from app.schemas.reference import (
+    AssistantMessageResponse,
     AssistantQueryRequest,
     AssistantQueryResponse,
+    AssistantTranscribeResponse,
     TranslateTextRequest,
     TranslateTextResponse,
 )
 from app.services.copilot_pipeline import LANGUAGE_NAMES
+from app.services.tts_service import synthesize_speech_mp3
 from app.services.vector_store import vector_store
 
 router = APIRouter(
@@ -53,6 +56,83 @@ def translate_text(payload: TranslateTextRequest) -> TranslateTextResponse:
     return TranslateTextResponse(translated_text=translated.strip(), language=payload.language)
 
 
+@router.post("/speak")
+async def synthesize_speech(payload: TranslateTextRequest) -> Response:
+    """Synthesize MP3 audio for Tamil, Telugu, Hindi, and all supported languages."""
+    try:
+        audio_bytes, provider = await synthesize_speech_mp3(payload.text, payload.language)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Speech synthesis unavailable: {exc}",
+        ) from exc
+    return Response(
+        content=audio_bytes,
+        media_type="audio/mpeg",
+        headers={"X-TTS-Provider": provider, "Cache-Control": "no-store"},
+    )
+
+
+@router.post("/transcribe", response_model=AssistantTranscribeResponse)
+async def transcribe_voice_question(
+    file: UploadFile = File(...),
+    language: str = Form(default="en"),
+) -> AssistantTranscribeResponse:
+    """Transcribe an uploaded audio recording in the selected language using Gemini."""
+    audio_bytes = await file.read()
+    if not audio_bytes:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Audio recording is empty.")
+    lang_code = language.lower().split("-")[0]
+    lang_name = LANGUAGE_NAMES.get(lang_code, language)
+    mime_type = (file.content_type or "audio/webm").split(";")[0].strip() or "audio/webm"
+    transcript, used_llm, err = llm_client.transcribe_audio(
+        audio_bytes=audio_bytes,
+        mime_type=mime_type,
+        language_name=lang_name,
+    )
+    if not used_llm or not transcript:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=err or "Could not transcribe the audio recording.",
+        )
+    return AssistantTranscribeResponse(transcript=transcript, language=lang_code, used_llm=True)
+
+
+@router.get("/history", response_model=list[AssistantMessageResponse])
+def get_assistant_history(
+    claim_number_or_id: str = Query(..., description="Claim ID or claim number"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> list[AssistantMessage]:
+    """Return persisted assistant conversation history for the current user and claim."""
+    claim = get_claim_for_user(db, claim_number_or_id, current_user)
+    return (
+        db.query(AssistantMessage)
+        .filter(AssistantMessage.user_id == current_user.id, AssistantMessage.claim_id == claim.id)
+        .order_by(AssistantMessage.created_at.asc())
+        .all()
+    )
+
+
+@router.delete("/history", status_code=status.HTTP_200_OK)
+def clear_assistant_history(
+    claim_number_or_id: str = Query(..., description="Claim ID or claim number"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, int]:
+    """Delete persisted assistant conversation history for the current user and claim."""
+    claim = get_claim_for_user(db, claim_number_or_id, current_user)
+    deleted = (
+        db.query(AssistantMessage)
+        .filter(AssistantMessage.user_id == current_user.id, AssistantMessage.claim_id == claim.id)
+        .delete()
+    )
+    db.commit()
+    return {"deleted": int(deleted)}
+
+
 @router.post("/query", response_model=AssistantQueryResponse)
 def query_claim_status(
     payload: AssistantQueryRequest,
@@ -86,7 +166,6 @@ def query_claim_status(
         f"Estimated Patient Payable: INR {claim.patient_payable_amount:,.0f}."
     )
 
-    # Retrieve relevant claim & policy/guideline context from ChromaDB using Jina embeddings (RAG)
     rag_hits, _, _ = vector_store.search(
         query=f"{payload.question} {claim.primary_diagnosis or ''} {claim.policy_number or ''}",
         collection="all",
@@ -102,6 +181,18 @@ def query_claim_status(
         for h in rag_hits
     ]
 
+    recent_turns = (
+        db.query(AssistantMessage)
+        .filter(AssistantMessage.user_id == current_user.id, AssistantMessage.claim_id == claim.id)
+        .order_by(AssistantMessage.created_at.desc())
+        .limit(6)
+        .all()
+    )
+    history_context = "\n".join(
+        f"{m.role.upper()}: {m.content[:300]}"
+        for m in reversed(recent_turns)
+    )
+
     used_llm = False
     answer = fallback_answer
     if llm_client.is_configured:
@@ -113,6 +204,7 @@ def query_claim_status(
                 f"Cite exact policy clauses or missing documents when relevant."
             ),
             user_prompt=(
+                f"Recent Conversation:\n{history_context or 'None'}\n\n"
                 f"Question: {payload.question}\n\n"
                 f"Claim Status Data:\n{structured_status}\n\n"
                 f"Retrieved Knowledge & Document Chunks (ChromaDB + Jina):\n{rag_context or 'None'}"
@@ -121,6 +213,28 @@ def query_claim_status(
         )
         if used_llm and llm_reply:
             answer = llm_reply
+
+    db.add(AssistantMessage(
+        user_id=current_user.id,
+        claim_id=claim.id,
+        role="user",
+        content=payload.question,
+        language=lang,
+        is_voice=payload.is_voice_transcript,
+        citations=[],
+        used_llm=False,
+    ))
+    db.add(AssistantMessage(
+        user_id=current_user.id,
+        claim_id=claim.id,
+        role="assistant",
+        content=answer,
+        language=lang,
+        is_voice=payload.is_voice_transcript,
+        citations=list(claim.citations or []),
+        used_llm=used_llm,
+    ))
+    db.commit()
 
     return AssistantQueryResponse(
         claim_id=claim.id,

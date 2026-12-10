@@ -1,10 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Languages, LoaderCircle, Pause, Play, Square, Volume2 } from 'lucide-react';
-import { assistantApi, extractErrorMessage } from '../services/api';
+import { assistantApi, extractErrorMessage, shareLinksApi } from '../services/api';
 
 interface SpeakAloudProps {
   text: string;
   className?: string;
+  publicToken?: string;
+  textLanguage?: string;
 }
 
 type SpeechState = 'idle' | 'speaking' | 'paused';
@@ -83,49 +85,68 @@ function getRegionalLanguageOptions(voices: SpeechSynthesisVoice[]): SpeechLangu
   });
 }
 
-export const SpeakAloud: React.FC<SpeakAloudProps> = ({ text, className = '' }) => {
+export const SpeakAloud: React.FC<SpeakAloudProps> = ({ text, className = '', publicToken, textLanguage }) => {
   const [state, setState] = useState<SpeechState>('idle');
   const [language, setLanguage] = useState(getStoredLanguage);
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
   const [languageMenuOpen, setLanguageMenuOpen] = useState(false);
   const [message, setMessage] = useState('');
-  const [translating, setTranslating] = useState(false);
+  const [loadingAudio, setLoadingAudio] = useState(false);
   const requestGeneration = useRef(0);
   const translationCache = useRef(new Map<string, string>());
-  const supported = typeof window !== 'undefined'
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const audioUrlRef = useRef<string | null>(null);
+
+  const browserSpeechSupported = typeof window !== 'undefined'
     && 'speechSynthesis' in window
     && 'SpeechSynthesisUtterance' in window;
+  const audioSupported = typeof window !== 'undefined' && typeof Audio !== 'undefined';
+  const supported = browserSpeechSupported || audioSupported;
 
   const languages = useMemo(() => {
     const options = [...CORE_LANGUAGES, ...getRegionalLanguageOptions(voices)];
-    if (!options.some((option) => option.value === language) && language !== 'en') {
-      const code = language.split('-')[0].toLowerCase();
-      const label = ADDITIONAL_INDIAN_LANGUAGES[code] || `${language} voice`;
-      options.push({
-        value: language,
-        locale: language,
-        label: `${label} (${language}) — unavailable`,
-        ariaLabel: `Read aloud in ${label}`,
-      });
-    }
+    Object.entries(ADDITIONAL_INDIAN_LANGUAGES).forEach(([code, label]) => {
+      if (!options.some((opt) => opt.value.split('-')[0].toLowerCase() === code)) {
+        options.push({
+          value: code,
+          locale: `${code}-IN`,
+          label: `${label} (${code.toUpperCase()})`,
+          ariaLabel: `Read aloud in ${label}`,
+        });
+      }
+    });
     return options;
-  }, [voices, language]);
+  }, [voices]);
   const selectedLanguage = languages.find((option) => option.value === language) || CORE_LANGUAGES[0];
 
+  const cleanupAudio = () => {
+    if (audioRef.current) {
+      audioRef.current.onended = null;
+      audioRef.current.onerror = null;
+      audioRef.current.pause();
+      audioRef.current.removeAttribute('src');
+      audioRef.current = null;
+    }
+    if (audioUrlRef.current) {
+      URL.revokeObjectURL(audioUrlRef.current);
+      audioUrlRef.current = null;
+    }
+  };
+
   useEffect(() => {
-    if (!supported) return undefined;
+    if (!browserSpeechSupported) return undefined;
     const updateVoices = () => setVoices(window.speechSynthesis.getVoices());
     updateVoices();
     window.speechSynthesis.addEventListener('voiceschanged', updateVoices);
     return () => window.speechSynthesis.removeEventListener('voiceschanged', updateVoices);
-  }, [supported]);
+  }, [browserSpeechSupported]);
 
   useEffect(() => {
     const handleLanguageChange = (event: Event) => {
       const selected = (event as CustomEvent<string>).detail;
       if (selected) {
         requestGeneration.current += 1;
-        setTranslating(false);
+        setLoadingAudio(false);
         setLanguage(selected);
       }
     };
@@ -135,9 +156,10 @@ export const SpeakAloud: React.FC<SpeakAloudProps> = ({ text, className = '' }) 
 
   useEffect(() => {
     return () => {
-      if (supported) window.speechSynthesis.cancel();
+      cleanupAudio();
+      if (browserSpeechSupported) window.speechSynthesis.cancel();
     };
-  }, [supported]);
+  }, [browserSpeechSupported]);
 
   const changeLanguage = (nextLanguage: string) => {
     setLanguage(nextLanguage);
@@ -148,14 +170,44 @@ export const SpeakAloud: React.FC<SpeakAloudProps> = ({ text, className = '' }) 
     }
   };
 
+  const playServerAudio = async (speechText: string, targetLanguage: string, requestId: number) => {
+    const audioBlob = publicToken
+      ? await shareLinksApi.speakPublic(publicToken, { text: speechText, language: targetLanguage })
+      : await assistantApi.speak({ text: speechText, language: targetLanguage });
+    if (requestId !== requestGeneration.current) return;
+
+    cleanupAudio();
+    const url = URL.createObjectURL(audioBlob);
+    audioUrlRef.current = url;
+    const audio = new Audio(url);
+    audioRef.current = audio;
+    audio.onended = () => {
+      cleanupAudio();
+      setState('idle');
+    };
+    audio.onerror = () => {
+      cleanupAudio();
+      setState('idle');
+      setMessage('Audio playback failed in this browser.');
+    };
+    await audio.play();
+    setState('speaking');
+  };
+
   const start = async () => {
     if (!supported || !text.trim()) return;
     const requestId = ++requestGeneration.current;
     const targetLanguage = language;
+    const baseLang = targetLanguage.split('-')[0].toLowerCase();
     let speechText = text.trim();
-    setTranslating(targetLanguage !== 'en');
+
+    cleanupAudio();
+    if (browserSpeechSupported) window.speechSynthesis.cancel();
+    setLoadingAudio(true);
     setMessage('');
-    if (targetLanguage !== 'en') {
+
+    const sourceBaseLang = (textLanguage || 'en').split('-')[0].toLowerCase();
+    if (baseLang !== 'en' && !publicToken && sourceBaseLang !== baseLang) {
       const cacheKey = `${targetLanguage}\u0000${speechText}`;
       try {
         let translated = translationCache.current.get(cacheKey);
@@ -172,40 +224,49 @@ export const SpeakAloud: React.FC<SpeakAloudProps> = ({ text, className = '' }) 
         speechText = translated;
       } catch (error) {
         if (requestId !== requestGeneration.current) return;
-        setTranslating(false);
+        setLoadingAudio(false);
         setMessage(`Translation failed: ${extractErrorMessage(error)}`);
         return;
       }
     }
-    if (requestId !== requestGeneration.current) return;
-    setTranslating(false);
-    window.speechSynthesis.cancel();
-    const requestedLocale = getLocale(language, languages);
-    const availableVoices = window.speechSynthesis.getVoices();
-    const currentVoices = availableVoices.length > 0 ? availableVoices : voices;
-    const languageVoices = currentVoices.filter((voice) =>
-      voice.lang.toLowerCase().startsWith(requestedLocale.split('-')[0].toLowerCase()),
-    );
-    const voice = languageVoices.find((candidate) =>
-      candidate.lang.toLowerCase() === requestedLocale.toLowerCase(),
-    ) || languageVoices[0];
-    const fallbackVoice = currentVoices.find((candidate) => candidate.lang.toLowerCase().startsWith('en-')) || currentVoices[0];
 
+    if (requestId !== requestGeneration.current) return;
+
+    const requestedLocale = getLocale(targetLanguage, languages);
+    const availableVoices = browserSpeechSupported ? window.speechSynthesis.getVoices() : [];
+    const currentVoices = availableVoices.length > 0 ? availableVoices : voices;
+    const matchingVoice = currentVoices.find(
+      (candidate) => candidate.lang.toLowerCase() === requestedLocale.toLowerCase(),
+    ) || currentVoices.find(
+      (candidate) => candidate.lang.toLowerCase().startsWith(baseLang),
+    );
+
+    // Use server-side neural TTS whenever the device lacks a real voice for the selected language
+    // (common on Windows for Tamil, Telugu, Kannada, Marathi, Bengali) instead of forcing an English voice.
+    if (!matchingVoice || baseLang !== 'en') {
+      try {
+        await playServerAudio(speechText, targetLanguage, requestId);
+        if (requestId === requestGeneration.current) setLoadingAudio(false);
+        return;
+      } catch (error) {
+        if (!matchingVoice || !browserSpeechSupported) {
+          if (requestId === requestGeneration.current) {
+            setLoadingAudio(false);
+            setState('idle');
+            setMessage(`Read aloud failed: ${extractErrorMessage(error)}`);
+          }
+          return;
+        }
+      }
+    }
+
+    setLoadingAudio(false);
     const utterance = new SpeechSynthesisUtterance(speechText);
-    if (voice) {
-      utterance.voice = voice;
-      utterance.lang = voice.lang;
+    if (matchingVoice) {
+      utterance.voice = matchingVoice;
+      utterance.lang = matchingVoice.lang;
     } else {
       utterance.lang = requestedLocale;
-      if (currentVoices.length > 0) {
-        if (fallbackVoice) {
-          utterance.voice = fallbackVoice;
-          utterance.lang = fallbackVoice.lang;
-        }
-        setMessage(`No ${selectedLanguage.label} voice is available on this device. Using a device voice instead.`);
-      } else {
-        setMessage(`No installed voices were reported. Trying ${selectedLanguage.label} with the browser's default voice.`);
-      }
     }
     utterance.onend = () => setState('idle');
     utterance.onerror = () => {
@@ -217,6 +278,17 @@ export const SpeakAloud: React.FC<SpeakAloudProps> = ({ text, className = '' }) 
   };
 
   const pauseOrResume = () => {
+    if (audioRef.current) {
+      if (state === 'paused') {
+        void audioRef.current.play();
+        setState('speaking');
+      } else if (state === 'speaking') {
+        audioRef.current.pause();
+        setState('paused');
+      }
+      return;
+    }
+    if (!browserSpeechSupported) return;
     if (state === 'paused') {
       window.speechSynthesis.resume();
       setState('speaking');
@@ -228,8 +300,9 @@ export const SpeakAloud: React.FC<SpeakAloudProps> = ({ text, className = '' }) 
 
   const stop = () => {
     requestGeneration.current += 1;
-    setTranslating(false);
-    window.speechSynthesis.cancel();
+    setLoadingAudio(false);
+    cleanupAudio();
+    if (browserSpeechSupported) window.speechSynthesis.cancel();
     setState('idle');
   };
 
@@ -241,12 +314,12 @@ export const SpeakAloud: React.FC<SpeakAloudProps> = ({ text, className = '' }) 
         <button
           type="button"
           onClick={start}
-          disabled={!supported || translating}
+          disabled={!supported || loadingAudio}
           className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 shadow-sm transition hover:border-sky-300 hover:bg-sky-50 hover:text-brand-ink disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-700"
           aria-label={selectedLanguage.ariaLabel}
-          title={!supported ? 'Speech is not supported in this browser' : translating ? 'Translating text before playback' : selectedLanguage.ariaLabel}
+          title={!supported ? 'Speech is not supported in this browser' : loadingAudio ? 'Preparing audio…' : selectedLanguage.ariaLabel}
         >
-          {translating
+          {loadingAudio
             ? <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />
             : <Volume2 className="h-4 w-4" aria-hidden="true" />}
         </button>
@@ -301,13 +374,13 @@ export const SpeakAloud: React.FC<SpeakAloudProps> = ({ text, className = '' }) 
               }}
               className="w-full rounded-lg border border-slate-200 bg-white p-1 text-sm text-slate-800 focus:border-sky-700 focus:outline-none focus:ring-2 focus:ring-sky-100"
             >
-              <optgroup label="Requested languages">
+              <optgroup label="Core languages">
                 {CORE_LANGUAGES.map((option) => (
                   <option key={option.value} value={option.value}>{option.label}</option>
                 ))}
               </optgroup>
               {languages.length > CORE_LANGUAGES.length && (
-                <optgroup label="Other Indian voices on this device">
+                <optgroup label="Other Indian languages">
                   {languages.slice(CORE_LANGUAGES.length).map((option) => (
                     <option key={option.value} value={option.value}>{option.label}</option>
                   ))}
@@ -322,9 +395,9 @@ export const SpeakAloud: React.FC<SpeakAloudProps> = ({ text, className = '' }) 
           {message}
         </span>
       )}
-      {translating && (
+      {loadingAudio && (
         <span className="w-full text-right text-[11px] leading-4 text-slate-600" role="status" aria-live="polite">
-          Translating for playback…
+          Preparing voice playback…
         </span>
       )}
     </div>

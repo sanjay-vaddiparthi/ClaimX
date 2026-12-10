@@ -142,7 +142,9 @@ export const ClaimJourneyPage: React.FC = () => {
             </div>
 
             <div className="relative space-y-5 border-l-2 border-[#1E405F]/15 pl-6">
-              {journey.timeline.map((log) => (
+              {[...journey.timeline]
+                .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+                .map((log) => (
                 <div key={log.id} className="relative rounded-xl border border-slate-200 bg-slate-50 p-4 shadow-sm">
                   <span className="absolute -left-[33px] top-4 flex h-4 w-4 items-center justify-center rounded-full bg-[#1E405F] ring-4 ring-[#FFFFFF]">
                     <CheckCircle2 className="h-2.5 w-2.5 text-[#FFFFFF]" />

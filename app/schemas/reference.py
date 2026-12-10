@@ -1,6 +1,6 @@
 """Pydantic schemas for reference data (policies, clinical guidelines, tariffs) and voice/text assistant."""
 
-from datetime import date
+from datetime import date, datetime
 from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -162,3 +162,23 @@ class TranslateTextRequest(BaseModel):
 class TranslateTextResponse(BaseModel):
     translated_text: str
     language: str
+
+
+class AssistantMessageResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    claim_id: str
+    role: str
+    content: str
+    language: str
+    is_voice: bool
+    citations: list[dict[str, Any]]
+    used_llm: bool
+    created_at: datetime
+
+
+class AssistantTranscribeResponse(BaseModel):
+    transcript: str
+    language: str
+    used_llm: bool

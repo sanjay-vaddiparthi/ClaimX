@@ -1,10 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import {
+  AlertTriangle,
   ArrowLeft,
   CheckCircle2,
   FileText,
   Info,
+  Layers,
+  ShieldCheck,
   Trash2,
   UploadCloud,
 } from 'lucide-react';
@@ -16,10 +19,11 @@ import { SpeakAloud } from '../components/SpeakAloud';
 import { StatusBadge } from '../components/StatusBadge';
 import { useAuth } from '../context/AuthContext';
 import { claimsApi, extractErrorMessage } from '../services/api';
-import type { ClaimDetail } from '../types/api';
+import type { ClaimDetail, ClaimDocument, ClaimValidationCheck } from '../types/api';
 import {
   DOC_TYPES,
   formatDateTime,
+  formatINR,
   formatLabel,
   formatPercent,
   getDocumentExtractionCoverage,
@@ -33,7 +37,95 @@ const HIDDEN_EXTRACTION_FIELDS = new Set([
   'warnings',
   'used_llm',
   'used_vision_llm',
+  'claim_validation',
+  'layout_metadata',
 ]);
+
+function buildClientValidationFallback(claim: ClaimDetail | null, doc: ClaimDocument): ClaimValidationCheck[] {
+  const stored = doc.extracted_data?.claim_validation;
+  if (Array.isArray(stored) && stored.length > 0) {
+    return stored as ClaimValidationCheck[];
+  }
+  if (!claim) return [];
+  const ed = doc.extracted_data || {};
+  const checks: ClaimValidationCheck[] = [];
+  const checkText = (field: string, label: string, claimVal: string | null | undefined, docVal: unknown) => {
+    const dStr = String(docVal || '').trim();
+    const cStr = String(claimVal || '').trim();
+    if (!dStr || !cStr) return;
+    const matched = cStr.toLowerCase().includes(dStr.toLowerCase()) || dStr.toLowerCase().includes(cStr.toLowerCase());
+    checks.push({
+      field,
+      label,
+      status: matched ? 'MATCH' : 'MISMATCH',
+      claim_value: cStr,
+      document_value: dStr,
+      message: matched ? `${label} matches claim record.` : `${label} mismatch: doc '${dStr}' vs claim '${cStr}'.`,
+    });
+  };
+  checkText('patient_name', 'Patient name', claim.patient_name, ed.patient_name);
+  checkText('policy_number', 'Policy number', claim.policy_number, ed.policy_number);
+  checkText('hospital_name', 'Hospital', claim.hospital_name, ed.hospital_name);
+  checkText('diagnosis', 'Diagnosis', claim.primary_diagnosis, ed.diagnosis);
+  return checks;
+}
+
+function buildConsolidatedSummary(claim: ClaimDetail) {
+  const docs = claim.documents || [];
+  const addUnique = (arr: string[], val: unknown) => {
+    if (Array.isArray(val)) {
+      val.forEach((v) => addUnique(arr, v));
+      return;
+    }
+    const s = String(val || '').trim();
+    if (s && !arr.some((x) => x.toLowerCase() === s.toLowerCase())) arr.push(s);
+  };
+
+  const patientNames: string[] = [];
+  const hospitals: string[] = [];
+  const diagnoses: string[] = [];
+  const procedures: string[] = [];
+  const medications: string[] = [];
+  const labFindings: string[] = [];
+  const billTotals: number[] = [];
+  const mismatches: Array<ClaimValidationCheck & { filename: string }> = [];
+  let matchesCount = 0;
+
+  docs.forEach((doc) => {
+    const ed = doc.extracted_data || {};
+    addUnique(patientNames, ed.patient_name);
+    addUnique(hospitals, ed.hospital_name);
+    addUnique(diagnoses, ed.diagnosis);
+    addUnique(procedures, ed.procedures);
+    addUnique(medications, ed.medications);
+    addUnique(labFindings, ed.lab_findings);
+    if (typeof ed.total_amount === 'number' && ed.total_amount > 0) billTotals.push(ed.total_amount);
+    buildClientValidationFallback(claim, doc).forEach((chk) => {
+      if (chk.status === 'MISMATCH') mismatches.push({ filename: doc.filename, ...chk });
+      if (chk.status === 'MATCH') matchesCount += 1;
+    });
+  });
+
+  const avgCoverage =
+    docs.length > 0
+      ? docs.reduce((sum, d) => sum + getDocumentExtractionCoverage(d.doc_type, d.extracted_data, d.raw_text).score, 0) / docs.length
+      : 0;
+
+  return {
+    count: docs.length,
+    docTypes: Array.from(new Set(docs.map((d) => formatLabel(d.doc_type)))),
+    patientNames,
+    hospitals,
+    diagnoses,
+    procedures,
+    medications,
+    labFindings,
+    totalBilled: billTotals.length > 0 ? Math.max(...billTotals) : 0,
+    avgCoverage,
+    matchesCount,
+    mismatches,
+  };
+}
 
 function validateFile(file: File): string | null {
   if (file.size === 0) {
@@ -283,12 +375,77 @@ export const ClaimDocumentsPage: React.FC = () => {
           </div>
         )}
 
+        {claim && claim.documents.length > 1 && (() => {
+          const consolidated = buildConsolidatedSummary(claim);
+          return (
+            <div className="mb-5 rounded-xl border border-sky-200 bg-sky-50/70 p-4 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-sky-200 pb-2.5">
+                <div className="flex items-center gap-2 font-bold text-slate-900">
+                  <Layers className="h-4 w-4 text-brand-ink" />
+                  Consolidated summary across {consolidated.count} documents
+                </div>
+                <span className="rounded-full bg-white px-2.5 py-0.5 font-bold text-slate-800 ring-1 ring-sky-200">
+                  Avg coverage: {formatPercent(consolidated.avgCoverage)} · Verified matches: {consolidated.matchesCount}
+                </span>
+              </div>
+              <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <div>
+                  <p className="font-bold text-slate-700">Document types</p>
+                  <p className="mt-0.5 text-slate-900">{consolidated.docTypes.join(', ')}</p>
+                </div>
+                <div>
+                  <p className="font-bold text-slate-700">Patient / Hospital</p>
+                  <p className="mt-0.5 text-slate-900">
+                    {consolidated.patientNames.join(', ') || '—'} · {consolidated.hospitals.join(', ') || '—'}
+                  </p>
+                </div>
+                <div>
+                  <p className="font-bold text-slate-700">Diagnoses &amp; procedures</p>
+                  <p className="mt-0.5 text-slate-900">
+                    {[...consolidated.diagnoses, ...consolidated.procedures].slice(0, 4).join(', ') || '—'}
+                  </p>
+                </div>
+                <div>
+                  <p className="font-bold text-slate-700">Combined billed total</p>
+                  <p className="mt-0.5 font-extrabold text-slate-900">
+                    {consolidated.totalBilled > 0 ? formatINR(consolidated.totalBilled) : '—'}
+                  </p>
+                </div>
+              </div>
+              {(consolidated.medications.length > 0 || consolidated.labFindings.length > 0) && (
+                <p className="mt-2.5 text-slate-800">
+                  {consolidated.medications.length > 0 && (
+                    <span><strong>Medications:</strong> {consolidated.medications.slice(0, 6).join(', ')}. </span>
+                  )}
+                  {consolidated.labFindings.length > 0 && (
+                    <span><strong>Lab findings:</strong> {consolidated.labFindings.slice(0, 4).join('; ')}.</span>
+                  )}
+                </p>
+              )}
+              {consolidated.mismatches.length > 0 && (
+                <div className="mt-3 rounded-lg border border-rose-300 bg-rose-50 p-2.5 text-rose-900">
+                  <p className="flex items-center gap-1.5 font-bold">
+                    <AlertTriangle className="h-3.5 w-3.5" />
+                    Claim verification mismatches ({consolidated.mismatches.length})
+                  </p>
+                  <ul className="mt-1 list-disc space-y-0.5 pl-4">
+                    {consolidated.mismatches.map((m, i) => (
+                      <li key={i}><strong>{m.filename}:</strong> {m.message}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+          );
+        })()}
+
         <div className="divide-y divide-slate-200">
           {claim?.documents.map((doc) => {
             const coverage = getDocumentExtractionCoverage(doc.doc_type, doc.extracted_data, doc.raw_text);
             const visibleFields = Object.entries(doc.extracted_data || {}).filter(
               ([key]) => !HIDDEN_EXTRACTION_FIELDS.has(key),
             );
+            const validations = buildClientValidationFallback(claim, doc);
             const deleting = deletingDocumentId === doc.id;
 
             return (
@@ -326,6 +483,31 @@ export const ClaimDocumentsPage: React.FC = () => {
                     />
                   )}
                 </div>
+
+                {validations.length > 0 && (
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    {validations.map((chk, idx) => (
+                      <span
+                        key={idx}
+                        title={chk.message}
+                        className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold ${
+                          chk.status === 'MATCH'
+                            ? 'bg-emerald-100 text-emerald-900'
+                            : chk.status === 'MISMATCH'
+                              ? 'bg-rose-100 text-rose-900'
+                              : 'bg-slate-100 text-slate-700'
+                        }`}
+                      >
+                        {chk.status === 'MATCH' ? (
+                          <ShieldCheck className="h-3 w-3" />
+                        ) : chk.status === 'MISMATCH' ? (
+                          <AlertTriangle className="h-3 w-3" />
+                        ) : null}
+                        {chk.label}: {chk.status === 'MATCH' ? 'Verified' : chk.status === 'MISMATCH' ? chk.message : chk.document_value}
+                      </span>
+                    ))}
+                  </div>
+                )}
 
                 {doc.extraction_warnings?.length > 0 && (
                   <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">

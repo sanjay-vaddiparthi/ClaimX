@@ -151,6 +151,7 @@ export interface BillingAnomaly {
   type: string;
   severity?: string;
   item?: string;
+  reason?: string;
   description?: string;
   details?: string;
   billed_amount?: number;
@@ -249,10 +250,22 @@ export interface ClaimDetail extends ClaimSummary {
   };
   billing_audit: {
     status?: string;
+    audit_status?: string;
     total_billed?: number;
     total_deductions?: number;
+    billing_deductions?: number;
     anomalies?: BillingAnomaly[];
     cross_doc_mismatches?: string[];
+    cross_document_mismatches?: Array<{ type?: string; severity?: string; reason?: string }>;
+    fraud_risk_score?: number;
+    fraud_risk_level?: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL' | string;
+    fraud_signals?: Array<{
+      type: string;
+      severity: string;
+      related_claim_number?: string;
+      score_impact?: number;
+      reason: string;
+    }>;
     [key: string]: unknown;
   };
   citations: CitationItem[];
@@ -388,6 +401,36 @@ export interface ReviewerActionPayload {
   cited_clauses?: string[];
 }
 
+export interface ClaimValidationCheck {
+  field: string;
+  label: string;
+  status: 'MATCH' | 'MISMATCH' | 'INFO';
+  claim_value?: string | null;
+  document_value: string;
+  message: string;
+}
+
+export interface ConsolidatedDocumentsSummary {
+  documents_count: number;
+  doc_types: string[];
+  patient_names: string[];
+  hospital_names: string[];
+  policy_numbers: string[];
+  admission_dates: string[];
+  discharge_dates: string[];
+  diagnoses: string[];
+  procedures: string[];
+  medications: string[];
+  lab_findings: string[];
+  total_billed_amount: number;
+  line_items_count: number;
+  average_extraction_coverage: number;
+  matched_fields_count: number;
+  validation_mismatches: Array<ClaimValidationCheck & { filename?: string }>;
+  warnings: string[];
+  narrative_summary: string;
+}
+
 export interface IngestedDocumentResult {
   document_id: string;
   filename: string;
@@ -399,6 +442,7 @@ export interface IngestedDocumentResult {
   embedding_model: string;
   extracted_data: Record<string, unknown>;
   warnings: string[];
+  claim_validation?: ClaimValidationCheck[];
 }
 
 export interface BatchIngestionResponse {
@@ -409,9 +453,37 @@ export interface BatchIngestionResponse {
   total_chunks_indexed: number;
   embedding_model: string;
   results: IngestedDocumentResult[];
+  consolidated_summary?: ConsolidatedDocumentsSummary | null;
   evaluated_stage: string | null;
   evaluated_owner: string | null;
   overall_decision: string | null;
+}
+
+export interface ClaimPrecedent {
+  claim_id: string;
+  claim_number: string;
+  patient_name: string;
+  hospital_name?: string | null;
+  primary_diagnosis?: string | null;
+  icd_code?: string | null;
+  procedures: string[];
+  claimed_amount: number;
+  eligible_amount: number;
+  approved_amount: number;
+  stage: string;
+  overall_decision: string;
+  reviewer_decision?: string | null;
+  reviewer_notes?: string | null;
+  reviewed_by?: string | null;
+  reviewed_at?: string | null;
+  similarity_score: number;
+}
+
+export interface ClaimPrecedentsResponse {
+  claim_number: string;
+  embedding_model: string;
+  used_jina_embeddings: boolean;
+  precedents: ClaimPrecedent[];
 }
 
 export interface StructuredIngestionPayload {
@@ -607,4 +679,152 @@ export interface TranslateTextPayload {
 export interface TranslateTextResponse {
   translated_text: string;
   language: string;
+}
+
+export interface AssistantMessageRecord {
+  id: string;
+  claim_id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  language: string;
+  is_voice: boolean;
+  citations: CitationItem[];
+  used_llm: boolean;
+  created_at: string;
+}
+
+export interface AssistantTranscribeResponse {
+  transcript: string;
+  language: string;
+  used_llm: boolean;
+}
+
+export interface CoverageEstimateRequest {
+  policy_number: string;
+  hospital_name?: string;
+  hospital_id?: string;
+  primary_diagnosis: string;
+  icd_code?: string;
+  procedures: string[];
+  room_category: string;
+  daily_room_rate?: number;
+  estimated_los_days?: number;
+  estimated_icu_days: number;
+  estimated_total_amount?: number;
+  estimated_consumables_amount: number;
+  admission_date?: string;
+}
+
+export interface DeductionBreakdownItem {
+  label: string;
+  category: string;
+  clause_id?: string | null;
+  amount: number;
+  explanation: string;
+}
+
+export interface CoverageEstimateResponse {
+  disclaimer: string;
+  policy_found: boolean;
+  policy_number: string;
+  insurer_name?: string | null;
+  plan_name?: string | null;
+  in_network_hospital: boolean;
+  guideline_matched: boolean;
+  guideline_condition?: string | null;
+  expected_los_range?: string | null;
+  estimated_los_days: number;
+  estimated_icu_days: number;
+  room_category: string;
+  daily_room_rate: number;
+  room_rent_daily_cap: number;
+  proportionate_deduction_ratio: number;
+  copay_pct: number;
+  available_balance: number;
+  estimated_total_cost: number;
+  estimated_covered_amount: number;
+  estimated_deductions_total: number;
+  estimated_patient_payable: number;
+  coverage_verdict: string;
+  coverage_checks: CoverageCheck[];
+  deduction_breakdown: DeductionBreakdownItem[];
+  required_documents: string[];
+  clinical_notes: string[];
+  citations: CitationItem[];
+}
+
+export interface ShareLink {
+  id: string;
+  claim_id: string;
+  token: string;
+  expires_at: string;
+  created_by: string;
+  revoked: boolean;
+  created_at: string;
+}
+
+export interface PublicTimelineEntry {
+  id: string;
+  action: string;
+  actor_type: string;
+  new_stage?: string | null;
+  rationale: string;
+  created_at: string;
+}
+
+export interface PublicClaimTimeline {
+  claim_number: string;
+  claim_type: string;
+  patient_name: string;
+  hospital_name?: string | null;
+  stage: string;
+  pending_action: string;
+  delay_reason?: string | null;
+  language: string;
+  plain_language_update: string;
+  claimed_amount: number;
+  estimated_covered_amount: number;
+  estimated_patient_owed: number;
+  missing_items: string[];
+  sla_deadline?: string | null;
+  expires_at: string;
+  timeline: PublicTimelineEntry[];
+}
+
+export interface AppNotification {
+  id: string;
+  user_id: string;
+  claim_id?: string | null;
+  claim_number?: string | null;
+  title: string;
+  message: string;
+  category: string;
+  is_read: boolean;
+  created_at: string;
+}
+
+export interface NotificationListResponse {
+  unread_count: number;
+  items: AppNotification[];
+}
+
+export interface SlaCheckResponse {
+  overdue_claims_checked: number;
+  notifications_created: number;
+}
+
+export interface ClaimComment {
+  id: string;
+  claim_id: string;
+  author_user_id?: string | null;
+  author_name: string;
+  author_role: string;
+  visibility: 'ALL' | 'INTERNAL';
+  body: string;
+  created_at: string;
+}
+
+export interface ClaimCommentCreatePayload {
+  body: string;
+  visibility: 'ALL' | 'INTERNAL';
 }

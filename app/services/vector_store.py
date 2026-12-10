@@ -18,6 +18,7 @@ settings = get_settings()
 
 CLAIM_DOCS_COLLECTION = "claim_documents_index"
 KNOWLEDGE_BASE_COLLECTION = "policy_knowledge_base"
+CLAIM_PRECEDENTS_COLLECTION = "claim_precedents_index"
 FALLBACK_EMBED_DIM = 1024
 
 

@@ -7,6 +7,7 @@ import { ClaimDetailPage } from './pages/ClaimDetailPage';
 import { ClaimDocumentsPage } from './pages/ClaimDocumentsPage';
 import { ClaimJourneyPage } from './pages/ClaimJourneyPage';
 import { ClaimsListPage } from './pages/ClaimsListPage';
+import { CoverageEstimatorPage } from './pages/CoverageEstimatorPage';
 import { CreateClaimPage } from './pages/CreateClaimPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { DigitalTwinPage } from './pages/DigitalTwinPage';
@@ -18,6 +19,7 @@ import { LoginPage } from './pages/LoginPage';
 import { PatientUpdatePage } from './pages/PatientUpdatePage';
 import { PoliciesPage } from './pages/PoliciesPage';
 import { ProfilePage } from './pages/ProfilePage';
+import { PublicClaimPage } from './pages/PublicClaimPage';
 import { RegisterPage } from './pages/RegisterPage';
 import { ReviewerAdjudicationPage } from './pages/ReviewerAdjudicationPage';
 import { ReviewerQueuePage } from './pages/ReviewerQueuePage';
@@ -40,10 +42,11 @@ export const App: React.FC = () => {
   return (
     <BrowserRouter>
       <Routes>
-        {/* Public Auth Routes */}
+        {/* Public Auth & Shared Timeline Routes */}
         <Route path="/login" element={<LoginPage />} />
         <Route path="/register" element={<RegisterPage />} />
         <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+        <Route path="/claims/public/:token" element={<PublicClaimPage />} />
 
         {/* Protected Application Routes */}
         <Route
@@ -76,8 +79,9 @@ export const App: React.FC = () => {
           <Route path="/ingestion/knowledge-base" element={withRoles(<KnowledgeBaseUploadPage />, ['ADMIN'])} />
           <Route path="/search" element={withRoles(<SemanticSearchPage />, STAFF)} />
 
-          {/* Multilingual Assistant Route */}
+          {/* Multilingual Assistant & Coverage Estimator Routes */}
           <Route path="/assistant" element={<AssistantPage />} />
+          <Route path="/estimator" element={<CoverageEstimatorPage />} />
 
           {/* Reference Rules, Guidelines & Tariffs Routes */}
           <Route path="/reference/policies" element={withRoles(<PoliciesPage />, STAFF)} />

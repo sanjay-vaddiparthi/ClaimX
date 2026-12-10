@@ -8,6 +8,7 @@ from app.core.database import get_db
 from app.core.security import require_roles
 from app.schemas.claim import AuditLogResponse, ClaimDetailResponse
 from app.schemas.review import ReviewerActionRequest, ReviewerQueueItem
+from app.services.precedent_service import find_similar_past_claims
 from app.services.reviewer_service import apply_reviewer_decision, get_reviewer_queue
 from app.models.db_models import User
 
@@ -80,4 +81,16 @@ def get_claim_audit_trail(
     current_user: User = Depends(require_roles("CLAIMS_REVIEWER", "ADMIN")),
 ) -> object:
     claim = get_claim_for_user(db, claim_id_or_number, current_user)
-    return claim.audit_logs
+    return sorted(claim.audit_logs, key=lambda item: item.created_at, reverse=True)
+
+
+@router.get("/claims/{claim_id_or_number}/precedents")
+def get_claim_precedents(
+    claim_id_or_number: str,
+    top_k: int = Query(default=5, ge=1, le=10),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles("CLAIMS_REVIEWER", "ADMIN")),
+) -> dict:
+    """Retrieve similar historical/decided claims and their reviewer outcomes."""
+    claim = get_claim_for_user(db, claim_id_or_number, current_user)
+    return find_similar_past_claims(db, claim, top_k=top_k)

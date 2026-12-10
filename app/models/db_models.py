@@ -205,7 +205,16 @@ class Claim(Base):
         "ClaimDocument", back_populates="claim", cascade="all, delete-orphan"
     )
     audit_logs: Mapped[list["AuditLog"]] = relationship(
-        "AuditLog", back_populates="claim", cascade="all, delete-orphan", order_by="AuditLog.created_at"
+        "AuditLog", back_populates="claim", cascade="all, delete-orphan", order_by="AuditLog.created_at.desc()"
+    )
+    share_tokens: Mapped[list["ClaimShareToken"]] = relationship(
+        "ClaimShareToken", back_populates="claim", cascade="all, delete-orphan", passive_deletes=True
+    )
+    comments: Mapped[list["ClaimComment"]] = relationship(
+        "ClaimComment", back_populates="claim", cascade="all, delete-orphan", passive_deletes=True, order_by="ClaimComment.created_at"
+    )
+    assistant_messages: Mapped[list["AssistantMessage"]] = relationship(
+        "AssistantMessage", back_populates="claim", cascade="all, delete-orphan", passive_deletes=True, order_by="AssistantMessage.created_at"
     )
 
 
@@ -248,3 +257,76 @@ class AuditLog(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
     claim: Mapped["Claim"] = relationship("Claim", back_populates="audit_logs")
+
+
+class ClaimShareToken(Base):
+    """Scoped, expiring read-only share token for external claim timeline viewing."""
+
+    __tablename__ = "claim_share_tokens"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    claim_id: Mapped[str] = mapped_column(String(36), ForeignKey("claims.id", ondelete="CASCADE"), index=True)
+    token: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[str] = mapped_column(String(128))
+    created_by_user_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    revoked: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+    claim: Mapped["Claim"] = relationship("Claim", back_populates="share_tokens")
+
+
+class Notification(Base):
+    """User-targeted real-time notification for claim transitions, queries, comments, and SLA alerts."""
+
+    __tablename__ = "notifications"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    claim_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("claims.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    claim_number: Mapped[str | None] = mapped_column(String(48), nullable=True)
+    title: Mapped[str] = mapped_column(String(160))
+    message: Mapped[str] = mapped_column(Text)
+    category: Mapped[str] = mapped_column(String(32), default="STAGE_CHANGE")
+    is_read: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class ClaimComment(Base):
+    """Threaded discussion comment on a claim between hospital desk, reviewer, admin, and patient."""
+
+    __tablename__ = "claim_comments"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    claim_id: Mapped[str] = mapped_column(String(36), ForeignKey("claims.id", ondelete="CASCADE"), index=True)
+    author_user_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    author_name: Mapped[str] = mapped_column(String(128))
+    author_role: Mapped[str] = mapped_column(String(32))
+    visibility: Mapped[str] = mapped_column(String(16), default="ALL")  # ALL | INTERNAL
+    body: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+    claim: Mapped["Claim"] = relationship("Claim", back_populates="comments")
+
+
+class AssistantMessage(Base):
+    """Persisted multilingual assistant conversation turns scoped by user and claim."""
+
+    __tablename__ = "assistant_messages"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    claim_id: Mapped[str] = mapped_column(String(36), ForeignKey("claims.id", ondelete="CASCADE"), index=True)
+    role: Mapped[str] = mapped_column(String(16))  # user | assistant
+    content: Mapped[str] = mapped_column(Text)
+    language: Mapped[str] = mapped_column(String(16), default="en")
+    is_voice: Mapped[bool] = mapped_column(Boolean, default=False)
+    citations: Mapped[list] = mapped_column(JSON, default=list)
+    used_llm: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+    claim: Mapped["Claim"] = relationship("Claim", back_populates="assistant_messages")

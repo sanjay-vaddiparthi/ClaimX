@@ -35,6 +35,7 @@ class IngestedDocumentResult(BaseModel):
     embedding_model: str
     extracted_data: dict[str, Any]
     warnings: list[str] = Field(default_factory=list)
+    claim_validation: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class BatchIngestionResponse(BaseModel):
@@ -47,6 +48,7 @@ class BatchIngestionResponse(BaseModel):
     total_chunks_indexed: int
     embedding_model: str
     results: list[IngestedDocumentResult]
+    consolidated_summary: dict[str, Any] | None = None
     evaluated_stage: str | None = None
     evaluated_owner: str | None = None
     overall_decision: str | None = None

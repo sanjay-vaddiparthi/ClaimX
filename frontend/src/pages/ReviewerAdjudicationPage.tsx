@@ -7,6 +7,8 @@ import {
   ClipboardCheck,
   History,
   RefreshCw,
+  ShieldAlert,
+  Sparkles,
 } from 'lucide-react';
 import { PageHeader } from '../components/PageHeader';
 import { ConfirmDialog } from '../components/ConfirmDialog';
@@ -14,8 +16,8 @@ import { SpeakAloud } from '../components/SpeakAloud';
 import { StatusBadge } from '../components/StatusBadge';
 import { useAuth } from '../context/AuthContext';
 import { extractErrorMessage, reviewerApi } from '../services/api';
-import type { AuditLog, ClaimDetail } from '../types/api';
-import { formatDateTime, formatINR, formatLabel, formatPercent } from '../utils/format';
+import type { AuditLog, ClaimDetail, ClaimPrecedentsResponse } from '../types/api';
+import { deriveFraudRisk, formatDateTime, formatINR, formatLabel, formatPercent } from '../utils/format';
 
 export const ReviewerAdjudicationPage: React.FC = () => {
   const { claimNumber = '' } = useParams();
@@ -23,6 +25,7 @@ export const ReviewerAdjudicationPage: React.FC = () => {
 
   const [claim, setClaim] = useState<ClaimDetail | null>(null);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
+  const [precedents, setPrecedents] = useState<ClaimPrecedentsResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [confirmDecisionOpen, setConfirmDecisionOpen] = useState(false);
@@ -41,12 +44,14 @@ export const ReviewerAdjudicationPage: React.FC = () => {
     setLoading(true);
     setError(null);
     try {
-      const [packet, logs] = await Promise.all([
+      const [packet, logs, prec] = await Promise.all([
         reviewerApi.getClaimPacket(claimNumber),
         reviewerApi.getAuditTrail(claimNumber),
+        reviewerApi.getPrecedents(claimNumber, 5).catch(() => null),
       ]);
       setClaim(packet);
       setAuditLogs(logs);
+      setPrecedents(prec);
       setApprovedAmount(String(packet.eligible_amount || packet.claimed_amount || ''));
     } catch (err) {
       setError(extractErrorMessage(err));
@@ -262,11 +267,101 @@ export const ReviewerAdjudicationPage: React.FC = () => {
                           <span>{formatLabel(a.type)}</span>
                           {a.deduction ? <span className="text-slate-900">-{formatINR(a.deduction)}</span> : null}
                         </div>
-                        <p className="mt-1 text-slate-700">{a.details || a.description || a.item}</p>
+                        <p className="mt-1 text-slate-700">{a.reason || a.details || a.description || a.item}</p>
                       </div>
                     ))}
                   </div>
                 </div>
+              )}
+
+              {(() => {
+                const fraud = deriveFraudRisk(claim.billing_audit);
+                if (!fraud) return null;
+                return (
+                  <div
+                    className={`mt-5 rounded-xl border p-4 text-xs ${
+                      ['HIGH', 'CRITICAL'].includes(fraud.level)
+                        ? 'border-rose-300 bg-rose-50'
+                        : fraud.level === 'MEDIUM'
+                          ? 'border-amber-200 bg-amber-50'
+                          : 'border-emerald-200 bg-emerald-50/70'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 font-bold text-slate-900">
+                        <ShieldAlert className="h-4 w-4" />
+                        Duplicate &amp; fraud risk: {fraud.level}
+                      </span>
+                      <span className="rounded-full bg-white px-2.5 py-0.5 font-extrabold text-slate-900 ring-1 ring-slate-200">
+                        Risk score: {fraud.score}/100
+                      </span>
+                    </div>
+                    {fraud.signals.length > 0 ? (
+                      <ul className="mt-2 list-disc space-y-1 pl-4 text-slate-800">
+                        {fraud.signals.map((sig, idx) => (
+                          <li key={idx}>
+                            <strong>{formatLabel(sig.type)}:</strong> {sig.reason}
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="mt-1 text-emerald-900">No duplicate claim or fraud signals detected.</p>
+                    )}
+                  </div>
+                );
+              })()}
+            </div>
+
+            {/* Similar Past Claims / Precedent Finder */}
+            <div className="card p-5">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Sparkles className="h-4 w-4 text-brand-ink" />
+                  <h3 className="text-sm font-bold uppercase tracking-wider text-slate-900">
+                    Similar past claims &amp; precedents ({precedents?.precedents.length ?? 0})
+                  </h3>
+                </div>
+                {precedents && (
+                  <span className="text-[11px] font-semibold text-slate-500">
+                    {precedents.used_jina_embeddings ? precedents.embedding_model : 'Local semantic index'}
+                  </span>
+                )}
+              </div>
+              {precedents && precedents.precedents.length > 0 ? (
+                <div className="space-y-3">
+                  {precedents.precedents.map((item) => (
+                    <div key={item.claim_id} className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Link
+                            to={`/claims/${encodeURIComponent(item.claim_number)}`}
+                            className="font-bold text-blue-800 hover:underline"
+                          >
+                            {item.claim_number}
+                          </Link>
+                          <StatusBadge value={item.reviewer_decision || item.overall_decision} variant="decision" />
+                          <span className="rounded-full bg-[#1E405F] px-2 py-0.5 text-[10px] font-bold text-white">
+                            {Math.round(item.similarity_score * 100)}% match
+                          </span>
+                        </div>
+                        <span className="font-semibold text-slate-700">
+                          Claimed {formatINR(item.claimed_amount)} · Approved {formatINR(item.approved_amount)}
+                        </span>
+                      </div>
+                      <p className="mt-1.5 font-semibold text-slate-900">
+                        {item.primary_diagnosis || 'Unspecified diagnosis'}
+                        {item.hospital_name ? ` · ${item.hospital_name}` : ''}
+                      </p>
+                      {item.reviewer_notes && (
+                        <p className="mt-1 text-slate-700">
+                          <strong>Reviewer note:</strong> {item.reviewer_notes}
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-xs text-slate-600">No similar decided claims found yet for comparison.</p>
               )}
             </div>
 
@@ -279,7 +374,9 @@ export const ReviewerAdjudicationPage: React.FC = () => {
                 </h3>
               </div>
               <div className="space-y-3">
-                {auditLogs.map((log) => (
+                {[...auditLogs]
+                  .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+                  .map((log) => (
                   <div key={log.id} className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="font-bold text-slate-900">

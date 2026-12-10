@@ -3,7 +3,7 @@ import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-do
 import {
   Activity,
   BookOpen,
-  Bell,
+  Calculator,
   ClipboardCheck,
   FileText,
   IndianRupee,
@@ -18,6 +18,7 @@ import {
   Users,
   UserRound,
 } from 'lucide-react';
+import { NotificationBell } from './NotificationBell';
 import { useAuth } from '../context/AuthContext';
 import { formatLabel } from '../utils/format';
 
@@ -36,6 +37,7 @@ const NAV_GROUPS_BY_ROLE: Record<string, NavGroup[]> = {
     { label: 'My account', items: [
       { label: 'Home', to: '/dashboard', icon: LayoutDashboard },
       { label: 'My claims', to: '/claims', icon: FileText, end: true },
+      { label: 'Coverage estimator', to: '/estimator', icon: Calculator },
       { label: 'Ask a question', to: '/assistant', icon: MessageSquare },
     ] },
   ],
@@ -43,6 +45,7 @@ const NAV_GROUPS_BY_ROLE: Record<string, NavGroup[]> = {
     { label: 'Hospital workspace', items: [
       { label: 'Home', to: '/dashboard', icon: LayoutDashboard },
       { label: 'Claims', to: '/claims', icon: FileText, end: true },
+      { label: 'Coverage estimator', to: '/estimator', icon: Calculator },
       { label: 'Upload documents', to: '/ingestion', icon: UploadCloud, end: true },
       { label: 'Policies', to: '/reference/policies', icon: BookOpen },
       { label: 'Care guidance', to: '/reference/guidelines', icon: Activity },
@@ -56,6 +59,7 @@ const NAV_GROUPS_BY_ROLE: Record<string, NavGroup[]> = {
       { label: 'Home', to: '/dashboard', icon: LayoutDashboard },
       { label: 'All claims', to: '/claims', icon: FileText, end: true },
       { label: 'To review', to: '/reviewer/queue', icon: ClipboardCheck },
+      { label: 'Coverage estimator', to: '/estimator', icon: Calculator },
       { label: 'Policies', to: '/reference/policies', icon: BookOpen },
       { label: 'Care guidance', to: '/reference/guidelines', icon: Activity },
       { label: 'Hospital rates', to: '/reference/tariffs', icon: IndianRupee },
@@ -68,6 +72,7 @@ const NAV_GROUPS_BY_ROLE: Record<string, NavGroup[]> = {
       { label: 'Home', to: '/dashboard', icon: LayoutDashboard },
       { label: 'Claims', to: '/claims', icon: FileText, end: true },
       { label: 'To review', to: '/reviewer/queue', icon: ClipboardCheck },
+      { label: 'Coverage estimator', to: '/estimator', icon: Calculator },
       { label: 'Upload documents', to: '/ingestion', icon: UploadCloud, end: true },
       { label: 'Team members', to: '/admin/users', icon: Users },
       { label: 'Ask a question', to: '/assistant', icon: MessageSquare },
@@ -106,6 +111,7 @@ function getTopbarTitle(pathname: string): string {
   if (pathname === '/profile') return 'My profile';
   if (pathname === '/system-health') return 'System status';
   if (pathname === '/assistant') return 'Ask a question';
+  if (pathname === '/estimator') return 'Coverage estimator';
   if (pathname === '/search') return 'Search information';
   return 'ClaimX';
 }
@@ -199,12 +205,6 @@ export const Layout: React.FC = () => {
     ...(NAV_GROUPS_BY_ROLE[user?.role || ''] || []),
     { label: 'Account', items: [{ label: 'My profile', to: '/profile', icon: UserRound }] },
   ];
-  const actionItemsTo =
-    user?.role === 'CLAIMS_REVIEWER'
-      ? '/reviewer/queue'
-      : user?.role === 'ADMIN'
-        ? '/claims?past_due=true'
-        : '/claims?stage=QUERY_RAISED';
 
   const handleLogout = async () => {
     await logout();
@@ -408,14 +408,7 @@ export const Layout: React.FC = () => {
                 className="w-64 rounded-xl border border-slate-200 bg-slate-50/80 py-2 pl-9 pr-3 text-xs text-slate-800 placeholder-slate-400 transition focus:border-sky-700 focus:bg-white focus:outline-none focus:ring-4 focus:ring-sky-100"
               />
             </form>
-            <Link
-              to={actionItemsTo}
-              aria-label="Open action items"
-              title="Action items"
-              className="relative rounded-xl border border-slate-200 bg-white p-2.5 text-slate-700 shadow-sm transition hover:border-sky-200 hover:bg-sky-50 hover:text-brand-ink"
-            >
-              <Bell className="h-4 w-4" aria-hidden="true" />
-            </Link>
+            <NotificationBell />
             <Link
               to="/profile"
               aria-label="Open your profile"

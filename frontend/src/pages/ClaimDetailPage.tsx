@@ -15,14 +15,17 @@ import {
   Receipt,
   RefreshCw,
   Send,
+  Share2,
   Stethoscope,
   Trash2,
   X,
 } from 'lucide-react';
 import { PageHeader } from '../components/PageHeader';
 import { ActionMenu } from '../components/ActionMenu';
+import { ClaimDiscussionPanel } from '../components/ClaimDiscussionPanel';
 import { ClaimWorkflowStepper } from '../components/ClaimWorkflowStepper';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { ShareClaimModal } from '../components/ShareClaimModal';
 import { SpeakAloud } from '../components/SpeakAloud';
 import { StatusBadge } from '../components/StatusBadge';
 import { useAuth } from '../context/AuthContext';
@@ -30,6 +33,7 @@ import { claimsApi, extractErrorMessage } from '../services/api';
 import type { ClaimDetail } from '../types/api';
 import {
   SUPPORTED_LANGUAGES,
+  deriveFraudRisk,
   formatDate,
   formatDateTime,
   formatINR,
@@ -54,6 +58,7 @@ export const ClaimDetailPage: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
 
   // Evaluation controls
   const [useLlm, setUseLlm] = useState(true);
@@ -348,6 +353,14 @@ export const ClaimDetailPage: React.FC = () => {
           <HeartHandshake className="h-3.5 w-3.5" />
           Claim summary
         </Link>
+        <button
+          type="button"
+          onClick={() => setShareOpen(true)}
+          className="btn-secondary py-2 text-xs"
+        >
+          <Share2 className="h-3.5 w-3.5" />
+          Share timeline
+        </button>
         {(user?.role === 'CLAIMS_REVIEWER' || isAdmin) && (
           <Link to={`/reviewer/claims/${claim.claim_number}`} className="btn-soft py-2 text-xs">
             <ClipboardCheck className="h-3.5 w-3.5" />
@@ -725,11 +738,38 @@ export const ClaimDetailPage: React.FC = () => {
           {claim.billing_audit && Object.keys(claim.billing_audit).length > 0 ? (
             <div className="space-y-3">
               <div className="flex items-center justify-between">
-                <StatusBadge value={String(claim.billing_audit.status || 'AUDITED')} variant="decision" />
+                <StatusBadge value={String(claim.billing_audit.audit_status || claim.billing_audit.status || 'AUDITED')} variant="decision" />
                 <span className="text-xs font-bold text-slate-900">
-                  Amounts flagged: {formatINR(claim.billing_audit.total_deductions)}
+                  Amounts flagged: {formatINR(claim.billing_audit.billing_deductions ?? claim.billing_audit.total_deductions)}
                 </span>
               </div>
+              {(() => {
+                const fraud = deriveFraudRisk(claim.billing_audit);
+                if (!fraud) return null;
+                return (
+                  <div
+                    className={`rounded-lg border p-3 text-xs ${
+                      ['HIGH', 'CRITICAL'].includes(fraud.level)
+                        ? 'border-rose-300 bg-rose-50 text-rose-950'
+                        : fraud.level === 'MEDIUM'
+                          ? 'border-amber-200 bg-amber-50 text-amber-950'
+                          : 'border-emerald-200 bg-emerald-50 text-emerald-950'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 font-bold">
+                      <span>Duplicate &amp; fraud risk: {fraud.level}</span>
+                      <span>Score: {fraud.score}/100</span>
+                    </div>
+                    {fraud.signals.length > 0 && (
+                      <ul className="mt-1.5 list-disc space-y-1 pl-4">
+                        {fraud.signals.map((sig, idx) => (
+                          <li key={idx}>{sig.reason}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                );
+              })()}
               {(claim.billing_audit.anomalies || []).length > 0 ? (
                 <div className="space-y-2">
                   {(claim.billing_audit.anomalies || []).map((a, idx) => (
@@ -740,7 +780,7 @@ export const ClaimDetailPage: React.FC = () => {
                           <span className="font-bold text-slate-900">-{formatINR(a.deduction)}</span>
                         ) : null}
                       </div>
-                      <p className="mt-1 text-slate-700">{a.details || a.description || a.item}</p>
+                      <p className="mt-1 text-slate-700">{a.reason || a.details || a.description || a.item}</p>
                     </div>
                   ))}
                 </div>
@@ -757,6 +797,8 @@ export const ClaimDetailPage: React.FC = () => {
       </div>
       </>
       )}
+
+      <ClaimDiscussionPanel claimNumber={claim.claim_number} />
 
       {/* Modals */}
       {activeModal && (
@@ -1094,6 +1136,11 @@ export const ClaimDetailPage: React.FC = () => {
           onCancel={() => setConfirmDeleteOpen(false)}
         />
       )}
+      <ShareClaimModal
+        claimNumber={claim.claim_number}
+        open={shareOpen}
+        onClose={() => setShareOpen(false)}
+      />
     </div>
   );
 };

@@ -78,6 +78,32 @@ def send_staff_credentials_email(
     _send_message(settings, message)
 
 
+def send_claim_notification_email(
+    recipient: str,
+    claim_number: str,
+    title: str,
+    body: str,
+) -> bool:
+    """Best-effort claim update email when SMTP is configured; returns whether sent."""
+    settings = get_settings()
+    if not settings.SMTP_HOST or not settings.SMTP_FROM_EMAIL:
+        return False
+    if bool(settings.SMTP_USERNAME) != bool(settings.SMTP_PASSWORD):
+        return False
+
+    claim_url = f"{settings.FRONTEND_BASE_URL.rstrip('/')}/claims/{claim_number}"
+    message = EmailMessage()
+    message["Subject"] = f"[ClaimX] {claim_number}: {title}"
+    message["From"] = settings.SMTP_FROM_EMAIL
+    message["To"] = recipient
+    message.set_content(f"{title}\n\n{body}\n\nView claim: {claim_url}\n")
+    try:
+        _send_message(settings, message)
+        return True
+    except EmailDeliveryError:
+        return False
+
+
 def _send_message(settings, message: EmailMessage) -> None:
     try:
         if settings.SMTP_USE_SSL:

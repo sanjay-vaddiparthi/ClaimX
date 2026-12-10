@@ -177,3 +177,66 @@ export const DOC_TYPES = [
   'ID_PROOF',
   'OTHER',
 ];
+
+export interface DerivedFraudSignal {
+  type: string;
+  severity: string;
+  reason: string;
+}
+
+export function deriveFraudRisk(billingAudit?: {
+  fraud_risk_level?: string;
+  fraud_risk_score?: number;
+  fraud_signals?: Array<{ type: string; severity: string; reason: string }>;
+  anomalies?: Array<{ type: string; severity?: string; reason?: string; details?: string; description?: string; item?: string }>;
+  cross_document_mismatches?: Array<{ type?: string; severity?: string; reason?: string }>;
+} | null): { level: string; score: number; signals: DerivedFraudSignal[] } | null {
+  if (!billingAudit || Object.keys(billingAudit).length === 0) return null;
+  if (billingAudit.fraud_risk_level) {
+    return {
+      level: billingAudit.fraud_risk_level,
+      score: billingAudit.fraud_risk_score ?? 0,
+      signals: billingAudit.fraud_signals || [],
+    };
+  }
+
+  const signals: DerivedFraudSignal[] = [];
+  let score = 0;
+  for (const anom of billingAudit.anomalies || []) {
+    if (anom.type === 'DUPLICATE_CLAIM_SUBMISSION') {
+      score += 45;
+      signals.push({
+        type: anom.type,
+        severity: 'CRITICAL',
+        reason: anom.reason || anom.details || 'Duplicate claim submission detected.',
+      });
+    } else if (anom.type === 'DUPLICATE_LINE_ITEM') {
+      score += 15;
+      signals.push({
+        type: anom.type,
+        severity: 'MEDIUM',
+        reason: anom.reason || anom.details || 'Duplicate line item detected.',
+      });
+    } else if (anom.type === 'INFLATED_CHARGE') {
+      score += 12;
+      signals.push({
+        type: anom.type,
+        severity: anom.severity || 'HIGH',
+        reason: anom.reason || anom.details || 'Inflated charge above tariff benchmark.',
+      });
+    }
+  }
+  for (const mm of billingAudit.cross_document_mismatches || []) {
+    if (mm.severity === 'HIGH') {
+      score += 20;
+      signals.push({
+        type: mm.type || 'DOCUMENT_MISMATCH',
+        severity: 'HIGH',
+        reason: mm.reason || 'Cross-document mismatch detected.',
+      });
+    }
+  }
+  score = Math.min(100, score);
+  const level = score >= 60 ? 'CRITICAL' : score >= 35 ? 'HIGH' : score >= 15 ? 'MEDIUM' : 'LOW';
+  return { level, score, signals };
+}

@@ -1,17 +1,25 @@
 import axios from 'axios';
 import type {
+  AppNotification,
+  AssistantMessageRecord,
   AssistantQueryPayload,
   AssistantQueryResponse,
+  AssistantTranscribeResponse,
   AuditLog,
   BatchIngestionResponse,
+  ClaimComment,
+  ClaimCommentCreatePayload,
   ClaimCreatePayload,
   ClaimDetail,
   ClaimDocument,
+  ClaimPrecedentsResponse,
   ClaimStatusJourney,
   ClaimSummary,
   ClaimUpdatePayload,
   ClinicalGuideline,
   ClinicalGuidelineCreatePayload,
+  CoverageEstimateRequest,
+  CoverageEstimateResponse,
   DashboardSummary,
   DigitalTwinRequest,
   DigitalTwinResponse,
@@ -21,14 +29,18 @@ import type {
   HospitalOption,
   KnowledgeBaseIngestResponse,
   LoginPayload,
+  NotificationListResponse,
   PasswordResetPayload,
   PatientUpdate,
   PolicyTemplate,
   PolicyTemplateCreatePayload,
+  PublicClaimTimeline,
   RegisterPayload,
   ReviewerActionPayload,
   ReviewerQueueItem,
   RootResponse,
+  ShareLink,
+  SlaCheckResponse,
   StructuredIngestionPayload,
   TariffBenchmark,
   TariffBenchmarkCreatePayload,
@@ -50,9 +62,11 @@ const TOKEN_KEY = 'claims_copilot_jwt';
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '';
 const NON_TRANSACTION_PATHS = [
   /\/api\/v1\/auth\/(login|register|verify-email|resend-verification|request-password-reset|reset-password|logout)$/,
-  /\/api\/v1\/assistant\/query$/,
-  /\/api\/v1\/assistant\/translate$/,
+  /\/api\/v1\/assistant\/(query|translate|transcribe|speak)$/,
+  /\/api\/v1\/public\/claims\/[^/]+\/speak$/,
   /\/api\/v1\/ingestion\/search$/,
+  /\/api\/v1\/claims\/estimate$/,
+  /\/api\/v1\/notifications\/.+/,
 ];
 
 function isTransactionRequest(config?: { method?: string; url?: string }): boolean {
@@ -70,6 +84,8 @@ function transactionSuccessMessage(config: { method?: string; url?: string }): s
 
   if (method === 'post' && path === '/api/v1/claims') return 'Claim created successfully.';
   if (path.endsWith('/digital-twin')) return 'Simulation preview is ready. The claim was not changed.';
+  if (path.endsWith('/share-links')) return 'Shareable timeline link created.';
+  if (path.endsWith('/comments')) return 'Comment posted.';
   if (/\/reviewer\/claims\/[^/]+\/decide$/.test(path)) return 'Decision saved to the claim history.';
   if (/\/documents\/(upload|text)$/.test(path)) return 'Claim document uploaded successfully.';
   if (path.endsWith('/evaluate')) return 'Claim checks completed.';
@@ -408,6 +424,13 @@ export const reviewerApi = {
     );
     return data;
   },
+  getPrecedents: async (claimIdOrNumber: string, topK = 5): Promise<ClaimPrecedentsResponse> => {
+    const { data } = await apiClient.get<ClaimPrecedentsResponse>(
+      `/api/v1/reviewer/claims/${encodeURIComponent(claimIdOrNumber)}/precedents`,
+      { params: { top_k: topK } }
+    );
+    return data;
+  },
 };
 
 // ==================== Ingestion & Vector Search ====================
@@ -517,6 +540,116 @@ export const assistantApi = {
   },
   translateText: async (payload: TranslateTextPayload): Promise<TranslateTextResponse> => {
     const { data } = await apiClient.post<TranslateTextResponse>('/api/v1/assistant/translate', payload);
+    return data;
+  },
+  speak: async (payload: TranslateTextPayload): Promise<Blob> => {
+    const { data } = await apiClient.post<Blob>('/api/v1/assistant/speak', payload, {
+      responseType: 'blob',
+    });
+    return data;
+  },
+  getHistory: async (claimNumberOrId: string): Promise<AssistantMessageRecord[]> => {
+    const { data } = await apiClient.get<AssistantMessageRecord[]>('/api/v1/assistant/history', {
+      params: { claim_number_or_id: claimNumberOrId },
+    });
+    return data;
+  },
+  clearHistory: async (claimNumberOrId: string): Promise<void> => {
+    await apiClient.delete('/api/v1/assistant/history', {
+      params: { claim_number_or_id: claimNumberOrId },
+    });
+  },
+  transcribeAudio: async (audioBlob: Blob, language: string): Promise<AssistantTranscribeResponse> => {
+    const formData = new FormData();
+    formData.append('file', audioBlob, 'voice-question.webm');
+    formData.append('language', language);
+    const { data } = await apiClient.post<AssistantTranscribeResponse>('/api/v1/assistant/transcribe', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+    return data;
+  },
+};
+
+// ==================== Pre-Submission Cost & Coverage Estimator ====================
+export const estimatorApi = {
+  estimate: async (payload: CoverageEstimateRequest): Promise<CoverageEstimateResponse> => {
+    const { data } = await apiClient.post<CoverageEstimateResponse>('/api/v1/claims/estimate', payload);
+    return data;
+  },
+};
+
+// ==================== Shareable Read-Only Timeline Links ====================
+export const shareLinksApi = {
+  list: async (claimIdOrNumber: string): Promise<ShareLink[]> => {
+    const { data } = await apiClient.get<ShareLink[]>(`/api/v1/claims/${encodeURIComponent(claimIdOrNumber)}/share-links`);
+    return data;
+  },
+  create: async (claimIdOrNumber: string, expiresInHours = 72): Promise<ShareLink> => {
+    const { data } = await apiClient.post<ShareLink>(
+      `/api/v1/claims/${encodeURIComponent(claimIdOrNumber)}/share-links`,
+      { expires_in_hours: expiresInHours }
+    );
+    return data;
+  },
+  revoke: async (claimIdOrNumber: string, tokenId: string): Promise<void> => {
+    await apiClient.delete(
+      `/api/v1/claims/${encodeURIComponent(claimIdOrNumber)}/share-links/${encodeURIComponent(tokenId)}`
+    );
+  },
+  getPublicTimeline: async (token: string, language?: string): Promise<PublicClaimTimeline> => {
+    const { data } = await apiClient.get<PublicClaimTimeline>(
+      `/api/v1/public/claims/${encodeURIComponent(token)}`,
+      { params: language ? { language } : undefined }
+    );
+    return data;
+  },
+  speakPublic: async (token: string, payload: TranslateTextPayload): Promise<Blob> => {
+    const { data } = await apiClient.post<Blob>(
+      `/api/v1/public/claims/${encodeURIComponent(token)}/speak`,
+      payload,
+      { responseType: 'blob' }
+    );
+    return data;
+  },
+};
+
+// ==================== Notifications & Claim Discussion ====================
+export const notificationsApi = {
+  list: async (limit = 30): Promise<NotificationListResponse> => {
+    const { data } = await apiClient.get<NotificationListResponse>('/api/v1/notifications', {
+      params: { limit },
+    });
+    return data;
+  },
+  markRead: async (notificationId: string): Promise<AppNotification> => {
+    const { data } = await apiClient.post<AppNotification>(
+      `/api/v1/notifications/${encodeURIComponent(notificationId)}/read`
+    );
+    return data;
+  },
+  markAllRead: async (): Promise<void> => {
+    await apiClient.post('/api/v1/notifications/read-all');
+  },
+  checkSla: async (): Promise<SlaCheckResponse> => {
+    const { data } = await apiClient.post<SlaCheckResponse>('/api/v1/notifications/check-sla');
+    return data;
+  },
+  getStreamUrl: (token: string): string =>
+    `${API_BASE_URL}/api/v1/notifications/stream?token=${encodeURIComponent(token)}`,
+};
+
+export const commentsApi = {
+  list: async (claimIdOrNumber: string): Promise<ClaimComment[]> => {
+    const { data } = await apiClient.get<ClaimComment[]>(
+      `/api/v1/claims/${encodeURIComponent(claimIdOrNumber)}/comments`
+    );
+    return data;
+  },
+  create: async (claimIdOrNumber: string, payload: ClaimCommentCreatePayload): Promise<ClaimComment> => {
+    const { data } = await apiClient.post<ClaimComment>(
+      `/api/v1/claims/${encodeURIComponent(claimIdOrNumber)}/comments`,
+      payload
+    );
     return data;
   },
 };

@@ -8,7 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
-from app.api.routes import assistant, auth, claims, health, ingestion, reference, reviewer
+from app.api.routes import assistant, auth, claims, health, ingestion, notifications, public_claims, reference, reviewer
 from app.core.config import get_settings
 from app.core.database import Base, SessionLocal, engine, ensure_schema_compatibility
 from app.services.seed_data import seed_reference_and_demo_data
@@ -60,6 +60,8 @@ app.include_router(claims.router)
 app.include_router(reviewer.router)
 app.include_router(reference.router)
 app.include_router(assistant.router)
+app.include_router(notifications.router)
+app.include_router(public_claims.router)
 
 
 @app.exception_handler(IntegrityError)

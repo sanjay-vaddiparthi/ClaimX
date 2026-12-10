@@ -184,5 +184,38 @@ class LLMClient:
             logger.warning("Gemini vision generation failed (model=%s): %s", settings.GEMINI_OCR_MODEL, error)
             return default, False, error
 
+    def transcribe_audio(
+        self,
+        audio_bytes: bytes,
+        mime_type: str = "audio/webm",
+        language_name: str = "English",
+    ) -> tuple[str, bool, str | None]:
+        """Transcribe spoken audio bytes using the configured Gemini multimodal model."""
+        if not self.is_configured:
+            return "", False, "Gemini voice transcription is not configured."
+        if not audio_bytes:
+            return "", False, "Uploaded audio recording is empty."
+        try:
+            response = self._client.models.generate_content(
+                model=settings.GEMINI_LLM_MODEL,
+                contents=[
+                    types.Part.from_text(
+                        text=(
+                            f"Transcribe the user's spoken health-insurance claim question accurately. "
+                            f"Expected language (or mixed Indian language/English): {language_name}. "
+                            f"Return only the transcribed text with no commentary or quotes."
+                        )
+                    ),
+                    types.Part.from_bytes(data=audio_bytes, mime_type=mime_type),
+                ],
+                config=types.GenerateContentConfig(temperature=0.0),
+            )
+            transcript = _strip_reasoning_and_fences(self._response_text(response))
+            return transcript.strip(), True, None
+        except Exception as exc:
+            error = self._friendly_error(exc)
+            logger.warning("Gemini audio transcription failed (model=%s): %s", settings.GEMINI_LLM_MODEL, error)
+            return "", False, error
+
 
 llm_client = LLMClient()

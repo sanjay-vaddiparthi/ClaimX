@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { ArrowLeft, FilePlus2 } from 'lucide-react';
 import { PageHeader } from '../components/PageHeader';
 import { useAuth } from '../context/AuthContext';
@@ -9,6 +9,8 @@ import { SUPPORTED_LANGUAGES } from '../utils/format';
 
 export const CreateClaimPage: React.FC = () => {
   const navigate = useNavigate();
+  const location = useLocation();
+  const prefill = (location.state as { prefill?: Record<string, string> } | null)?.prefill;
   const { user } = useAuth();
   const [policies, setPolicies] = useState<PolicyTemplate[]>([]);
   const [hospitals, setHospitals] = useState<HospitalOption[]>([]);
@@ -25,16 +27,16 @@ export const CreateClaimPage: React.FC = () => {
     patient_gender: '',
     patient_phone: '',
     patient_email: '',
-    policy_number: '',
-    hospital_name: '',
-    hospital_id: '',
+    policy_number: prefill?.policy_number || '',
+    hospital_name: prefill?.hospital_name || '',
+    hospital_id: prefill?.hospital_id || '',
     admission_date: '',
     discharge_date: '',
-    icu_days: '0',
-    primary_diagnosis: '',
-    icd_code: '',
-    procedures: '',
-    claimed_amount: '',
+    icu_days: prefill?.icu_days || '0',
+    primary_diagnosis: prefill?.primary_diagnosis || '',
+    icd_code: prefill?.icd_code || '',
+    procedures: prefill?.procedures || '',
+    claimed_amount: prefill?.claimed_amount || '',
   });
 
   useEffect(() => {

@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, Globe2, HeartHandshake, MessageSquare, RefreshCw } from 'lucide-react';
+import { ArrowLeft, Globe2, HeartHandshake, MessageSquare, RefreshCw, Share2 } from 'lucide-react';
 import { PageHeader } from '../components/PageHeader';
 import { ClaimWorkflowStepper } from '../components/ClaimWorkflowStepper';
+import { ShareClaimModal } from '../components/ShareClaimModal';
 import { setSpeechLanguagePreference, SpeakAloud } from '../components/SpeakAloud';
 import { StatusBadge } from '../components/StatusBadge';
 import { useAuth } from '../context/AuthContext';
@@ -19,6 +20,7 @@ export const PatientUpdatePage: React.FC = () => {
   const [update, setUpdate] = useState<PatientUpdate | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [shareOpen, setShareOpen] = useState(false);
 
   const loadUpdate = async (lang: string) => {
     setLoading(true);
@@ -55,6 +57,10 @@ export const PatientUpdatePage: React.FC = () => {
         ]}
         actions={
           <>
+            <button type="button" onClick={() => setShareOpen(true)} className="btn-secondary">
+              <Share2 className="h-4 w-4" />
+              Share link
+            </button>
             <Link to={`/assistant?claim=${encodeURIComponent(claimNumber)}`} className="btn-soft">
               <MessageSquare className="h-4 w-4" />
               Ask a question
@@ -122,7 +128,7 @@ export const PatientUpdatePage: React.FC = () => {
                 <p className="text-base leading-relaxed text-slate-900 whitespace-pre-line">
                   {update.plain_language_update}
                 </p>
-                <SpeakAloud text={update.plain_language_update} />
+                <SpeakAloud text={update.plain_language_update} textLanguage={update.language} />
               </div>
               <div className="mt-5 grid gap-3 sm:grid-cols-2">
                 <div className="rounded-xl bg-slate-50 p-4">
@@ -192,6 +198,7 @@ export const PatientUpdatePage: React.FC = () => {
           </div>
         </div>
       )}
+      <ShareClaimModal claimNumber={claimNumber} open={shareOpen} onClose={() => setShareOpen(false)} />
     </div>
   );
 };
